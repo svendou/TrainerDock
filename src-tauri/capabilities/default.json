@@ -1,0 +1,6 @@
+{
+  "identifier": "main-window",
+  "description": "TrainerDock window",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

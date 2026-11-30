@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TrainerDock</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">↧</span> TrainerDock</div>
+    <nav aria-label="主导航">
+      <button id="discover-nav" aria-current="page">发现</button>
+      <button id="library-nav">我的库 <span id="library-count"></span></button>
+    </nav>
+    <div class="sidebar-footer">来源 <strong>FLiNG Trainer</strong></div>
+  </aside>
+
+  <main>
+    <header class="toolbar">
+      <form id="search" role="search">
+        <label for="query" class="sr-only">游戏名称</label>
+        <input id="query" type="search" placeholder="输入游戏名称，例如 Cyberpunk 2077" maxlength="120" autocomplete="off" />
+        <button type="submit" class="primary">搜索</button>
+      </form>
+      <div id="library-tools" hidden>
+        <button id="check-updates" class="primary">检查更新</button>
+        <button id="download-folder">下载目录</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <section class="results" aria-labelledby="view-heading">
+        <div class="heading-row">
+          <h1 id="view-heading">最近更新</h1>
+          <span id="results-status" role="status"></span>
+        </div>
+        <div id="trainer-list"></div>
+        <div id="pagination" hidden>
+          <button id="previous">上一页</button>
+          <span id="page-number"></span>
+          <button id="next">下一页</button>
+        </div>
+      </section>
+      <section class="details" id="details" aria-label="修改器详情" hidden></section>
+    </div>
+    <div id="notice" class="notice" role="status" aria-live="polite"></div>
+  </main>
+</body>
+</html>

@@ -1,0 +1,38 @@
+# Rust and Tauri build output
+/target/
+/src-tauri/target/
+/src-tauri/gen/schemas/
+
+# Node dependencies and build output
+/node_modules/
+/dist/
+/coverage/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-*.log
+
+# Local configuration and signing material
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.sig
+
+# Local downloads and packaged binaries
+/downloads/
+/artifacts/
+*.exe
+*.msi
+*.part
+
+# Editor and operating system
+/.idea/
+/.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
