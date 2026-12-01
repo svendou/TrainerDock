@@ -1,0 +1,273 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+
+use reqwest::{redirect::Policy, Client, Proxy, Url};
+use serde::{Deserialize, Serialize};
+
+use crate::{catalog, download};
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProxyMode {
+    #[default]
+    System,
+    Direct,
+    Custom,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub proxy_mode: ProxyMode,
+    pub proxy_address: String,
+    pub download_directory: Option<PathBuf>,
+    previous_directories: Vec<PathBuf>,
+}
+
+pub struct Runtime {
+    pub settings: Settings,
+    pub client: Client,
+}
+
+pub struct Store {
+    data_dir: PathBuf,
+    runtime: Mutex<Runtime>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    proxy_mode: ProxyMode,
+    proxy_address: String,
+    download_directory: PathBuf,
+    auto_start: bool,
+}
+
+pub fn client(settings: &Settings) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .user_agent(concat!("TrainerDock/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(90))
+        .redirect(Policy::custom(|attempt| {
+            if attempt.previous().len() < 6 && catalog::on_source(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }));
+    builder = match settings.proxy_mode {
+        ProxyMode::System => builder,
+        ProxyMode::Direct => builder.no_proxy(),
+        ProxyMode::Custom => {
+            let url = validate_proxy(&settings.proxy_address)?;
+            builder.proxy(Proxy::all(url).map_err(|_| "无法使用此代理地址。")?)
+        }
+    };
+    builder.build().map_err(catalog::network_error)
+}
+
+fn validate_proxy(address: &str) -> Result<Url, String> {
+    Url::parse(address.trim())
+        .ok()
+        .filter(|url| {
+            matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && matches!(url.path(), "" | "/")
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+        .ok_or_else(|| "请输入代理地址，例如 http://127.0.0.1:7890。".into())
+}
+
+impl Store {
+    pub fn load(data_dir: PathBuf) -> Result<Self, String> {
+        let mut settings = match std::fs::read(data_dir.join("settings.json")) {
+            Ok(data) => serde_json::from_slice(&data).map_err(|_| "无法读取 settings.json。")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            Err(error) => return Err(download::disk_error(error)),
+        };
+        let client = match client(&settings) {
+            Ok(client) => client,
+            Err(_) => {
+                settings.proxy_mode = ProxyMode::System;
+                client(&settings)?
+            }
+        };
+        Ok(Self {
+            data_dir,
+            runtime: Mutex::new(Runtime { settings, client }),
+        })
+    }
+
+    fn access(&self) -> Result<std::sync::MutexGuard<'_, Runtime>, String> {
+        self.runtime
+            .lock()
+            .map_err(|_| "设置暂时不可用，请重启应用。".into())
+    }
+
+    pub fn snapshot(&self) -> Result<(Client, Vec<PathBuf>), String> {
+        let runtime = self.access()?;
+        Ok((runtime.client.clone(), self.roots(&runtime.settings)))
+    }
+
+    pub fn preferences(&self) -> Result<Preferences, String> {
+        let runtime = self.access()?;
+        let settings = &runtime.settings;
+        Ok(Preferences {
+            proxy_mode: settings.proxy_mode,
+            proxy_address: settings.proxy_address.clone(),
+            download_directory: self.active_root(settings),
+            auto_start: auto_start()?,
+        })
+    }
+
+    pub fn update(&self, mode: ProxyMode, address: String) -> Result<(), String> {
+        let mut runtime = self.access()?;
+        let mut settings = runtime.settings.clone();
+        settings.proxy_mode = mode;
+        settings.proxy_address = address.trim().to_owned();
+        let client = client(&settings)?;
+        self.persist(&settings)?;
+        *runtime = Runtime { settings, client };
+        Ok(())
+    }
+
+    pub fn set_directory(&self, selected: Option<PathBuf>) -> Result<(), String> {
+        let mut runtime = self.access()?;
+        let mut settings = runtime.settings.clone();
+        let next = selected.map(|path| path.join("TrainerDock"));
+        let previous = settings.download_directory.take();
+        if let Some(previous) = previous.filter(|previous| Some(previous) != next.as_ref()) {
+            if !settings.previous_directories.contains(&previous) {
+                settings.previous_directories.push(previous);
+            }
+        }
+        settings.download_directory = next;
+        let active = self.active_root(&settings);
+        std::fs::create_dir_all(&active).map_err(download::disk_error)?;
+        tempfile::NamedTempFile::new_in(&active).map_err(download::disk_error)?;
+        self.persist(&settings)?;
+        runtime.settings = settings;
+        Ok(())
+    }
+
+    fn active_root(&self, settings: &Settings) -> PathBuf {
+        settings
+            .download_directory
+            .clone()
+            .unwrap_or_else(|| self.data_dir.join("downloads"))
+    }
+
+    fn roots(&self, settings: &Settings) -> Vec<PathBuf> {
+        let mut roots = vec![self.active_root(settings)];
+        for path in std::iter::once(self.data_dir.join("downloads"))
+            .chain(settings.previous_directories.iter().cloned())
+        {
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+        roots
+    }
+
+    fn persist(&self, settings: &Settings) -> Result<(), String> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.data_dir).map_err(download::disk_error)?;
+        let mut temp =
+            tempfile::NamedTempFile::new_in(&self.data_dir).map_err(download::disk_error)?;
+        let data = serde_json::to_vec_pretty(settings).map_err(|_| "无法保存应用设置。")?;
+        temp.write_all(&data).map_err(download::disk_error)?;
+        temp.as_file().sync_all().map_err(download::disk_error)?;
+        temp.persist(self.data_dir.join("settings.json"))
+            .map_err(download::disk_error)?;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
+const APP_NAME: &str = "TrainerDock";
+
+#[cfg(windows)]
+fn auto_start() -> Result<bool, String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let read = user
+        .open_subkey(RUN_KEY)
+        .and_then(|key| key.get_value::<String, _>(APP_NAME));
+    match read {
+        Ok(value) => Ok(!value.trim().is_empty()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("无法读取 Windows 开机启动设置。".into()),
+    }
+}
+
+#[cfg(windows)]
+pub fn set_auto_start(enabled: bool) -> Result<(), String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = user
+        .create_subkey(RUN_KEY)
+        .map_err(|_| "无法更新 Windows 开机启动设置。")?;
+    let result = if enabled {
+        let exe = std::env::current_exe().map_err(|_| "无法取得 TrainerDock 的安装路径。")?;
+        key.set_value(APP_NAME, &format!("\"{}\"", exe.display()))
+    } else {
+        key.delete_value(APP_NAME)
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if !enabled && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("无法更新 Windows 开机启动设置。".into()),
+    }
+}
+
+#[cfg(not(windows))]
+fn auto_start() -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(windows))]
+pub fn set_auto_start(_: bool) -> Result<(), String> {
+    Err("开机启动适用于 Windows。".into())
+}
+
+pub fn valid_version_key(key: &str) -> bool {
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+pub fn canonical_in_root(root: &Path, file: &Path) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let file = file.canonicalize().ok()?;
+    file.starts_with(root).then_some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_proxy_and_version_keys() {
+        assert!(validate_proxy("socks5h://127.0.0.1:7890").is_ok());
+        assert!(validate_proxy("http://[::1]:7890").is_ok());
+        for invalid in [
+            "127.0.0.1:7890",
+            "file:///C:/",
+            "http://user:password@host:123",
+            "http://host/a",
+        ] {
+            assert!(validate_proxy(invalid).is_err());
+        }
+        assert!(valid_version_key(&"0abcdef1".repeat(8)));
+        assert!(!valid_version_key("../download"));
+    }
+}

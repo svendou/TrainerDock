@@ -112,6 +112,7 @@ pub async fn save(
     folder: &Path,
     url: &Url,
     display_name: &str,
+    mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<String, String> {
     if let Some(path) = find_file(folder).await {
         return Ok(path.to_string_lossy().into_owned());
@@ -126,6 +127,7 @@ pub async fn save(
     }
     response = response.error_for_status().map_err(network_error)?;
     let expected = response.content_length();
+    progress(0, expected);
     if expected.is_some_and(|bytes| bytes > MAX_BYTES) {
         return Err("文件超过 128 MB，请从来源页面下载。".into());
     }
@@ -169,12 +171,17 @@ pub async fn save(
         .map_err(disk_error)?;
     let mut file = fs::File::from_std(temp.reopen().map_err(disk_error)?);
     file.write_all(&initial).await.map_err(disk_error)?;
+    let mut updated = std::time::Instant::now();
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
         written += chunk.len() as u64;
         if written > MAX_BYTES {
             return Err("文件超过 128 MB，请从来源页面下载。".into());
         }
         file.write_all(&chunk).await.map_err(disk_error)?;
+        if updated.elapsed() >= std::time::Duration::from_millis(120) {
+            progress(written, expected);
+            updated = std::time::Instant::now();
+        }
     }
     if expected.is_some_and(|bytes| bytes != written) {
         return Err("下载大小与服务器返回的信息不符，请重试。".into());
@@ -187,6 +194,7 @@ pub async fn save(
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(disk_error(error)),
     }
+    progress(written, expected);
     Ok(destination.to_string_lossy().into_owned())
 }
 

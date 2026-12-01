@@ -36,3 +36,8 @@ yarn-*.log
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Local development output
+/.tauri/
+*.log
+*.pdb

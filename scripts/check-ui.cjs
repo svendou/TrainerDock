@@ -1,1 +1,5 @@
-const fs = require('node:fs'); const vm = require('node:vm'); const html = fs.readFileSync('ui/index.html', 'utf8'); const start = html.indexOf('<script>'); const end = html.indexOf('</script>', start); if (start < 0 || end < 0) throw new Error('inline script not found'); new vm.Script(html.slice(start + 8, end), { filename: 'ui/index.html' }); console.log('inline UI script syntax ok');
+"use strict";
+const { execFileSync } = require("node:child_process");
+for (const file of ["ui/aliases.js", "ui/app.js"]) {
+  execFileSync(process.execPath, ["--check", file], { stdio: "inherit" });
+}
