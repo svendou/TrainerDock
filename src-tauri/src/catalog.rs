@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 pub const SITE: &str = "https://flingtrainer.com";
 const TRAINER_CATEGORY: &str = "5";
 const PAGE_SIZE: &str = "18";
-const FIELDS: &str = "id,title,link,content,modified_gmt";
+const FIELDS: &str = "id,title,link,content,modified_gmt,_links,_embedded";
 
 #[derive(Deserialize)]
 struct Rendered {
@@ -20,6 +20,33 @@ struct Post {
     link: String,
     content: Rendered,
     modified_gmt: String,
+    #[serde(rename = "_embedded", default)]
+    embedded: Embedded,
+}
+
+#[derive(Default, Deserialize)]
+struct Embedded {
+    #[serde(rename = "wp:featuredmedia", default)]
+    media: Vec<Media>,
+}
+
+#[derive(Deserialize)]
+struct Media {
+    #[serde(default)]
+    source_url: String,
+    #[serde(default)]
+    media_details: MediaDetails,
+}
+
+#[derive(Default, Deserialize)]
+struct MediaDetails {
+    #[serde(default)]
+    sizes: std::collections::BTreeMap<String, MediaSize>,
+}
+
+#[derive(Deserialize)]
+struct MediaSize {
+    source_url: String,
 }
 
 #[derive(Serialize)]
@@ -32,6 +59,7 @@ pub struct Trainer {
     pub updated: String,
     pub platforms: Vec<String>,
     pub options: String,
+    pub cover: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -100,6 +128,20 @@ impl From<Post> for Trainer {
                     .unwrap_or_default()
                     .to_owned()
             });
+        let cover = post.embedded.media.first().and_then(|media| {
+            ["medium_large", "large", "full", "medium"]
+                .into_iter()
+                .filter_map(|key| {
+                    media
+                        .media_details
+                        .sizes
+                        .get(key)
+                        .map(|size| size.source_url.as_str())
+                })
+                .chain(std::iter::once(media.source_url.as_str()))
+                .find(|url| Url::parse(url).is_ok_and(|url| is_cover_url(&url)))
+                .map(str::to_owned)
+        });
         Self {
             id: post.id,
             title: title.strip_suffix(" Trainer").unwrap_or(&title).to_owned(),
@@ -108,6 +150,7 @@ impl From<Post> for Trainer {
             updated,
             platforms,
             options,
+            cover,
         }
     }
 }
@@ -118,6 +161,10 @@ pub fn on_source(url: &Url) -> bool {
         && url.port().is_none()
         && url.username().is_empty()
         && url.password().is_none()
+}
+
+pub fn is_cover_url(url: &Url) -> bool {
+    on_source(url) && url.path().starts_with("/wp-content/uploads/")
 }
 
 fn trainer_url(url: &str) -> Result<Url, String> {
@@ -136,18 +183,20 @@ fn clean_text(element: ElementRef<'_>) -> String {
 }
 
 pub async fn search(client: &Client, query: &str, page: u32) -> Result<CatalogPage, String> {
-    let mut request = client.get(format!("{SITE}/wp-json/wp/v2/posts")).query(&[
-        ("categories", TRAINER_CATEGORY),
-        ("per_page", PAGE_SIZE),
-        ("_fields", FIELDS),
-    ]);
-    request = request.query(&[("page", page.max(1))]);
     if query.is_empty() {
-        request = request.query(&[("orderby", "modified")]);
-    } else {
-        request = request.query(&[("search", query), ("search_columns[]", "post_title")]);
+        return homepage(client, page).await;
     }
-    let response = request
+    let response = client
+        .get(format!("{SITE}/wp-json/wp/v2/posts"))
+        .query(&[
+            ("categories", TRAINER_CATEGORY),
+            ("per_page", PAGE_SIZE),
+            ("_fields", FIELDS),
+            ("_embed", "wp:featuredmedia"),
+            ("search", query),
+            ("search_columns[]", "post_title"),
+        ])
+        .query(&[("page", page)])
         .send()
         .await
         .map_err(network_error)?
@@ -169,10 +218,84 @@ pub async fn search(client: &Client, query: &str, page: u32) -> Result<CatalogPa
     })
 }
 
+async fn homepage(client: &Client, page: u32) -> Result<CatalogPage, String> {
+    let url = if page == 1 {
+        format!("{SITE}/")
+    } else {
+        format!("{SITE}/page/{page}/")
+    };
+    let html = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(network_error)?
+        .error_for_status()
+        .map_err(network_error)?
+        .text()
+        .await
+        .map_err(network_error)?;
+    let (ids, has_next) = homepage_order(&html, page);
+    if ids.is_empty() {
+        return Err("暂时无法读取 FLiNG 首页的更新条目，请刷新重试。".into());
+    }
+    let include = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+    let count = ids.len().to_string();
+    let posts: Vec<Post> = client
+        .get(format!("{SITE}/wp-json/wp/v2/posts"))
+        .query(&[
+            ("include", include.as_str()),
+            ("per_page", count.as_str()),
+            ("orderby", "include"),
+            ("_fields", FIELDS),
+            ("_embed", "wp:featuredmedia"),
+        ])
+        .send()
+        .await
+        .map_err(network_error)?
+        .error_for_status()
+        .map_err(network_error)?
+        .json()
+        .await
+        .map_err(network_error)?;
+    Ok(CatalogPage {
+        trainers: posts
+            .into_iter()
+            .filter(|post| trainer_url(&post.link).is_ok())
+            .map(Trainer::from)
+            .collect(),
+        has_next,
+    })
+}
+
+fn homepage_order(html: &str, page: u32) -> (Vec<u64>, bool) {
+    let document = Html::parse_document(html);
+    let articles = Selector::parse("article.category-trainer[id^=post-]").unwrap();
+    let ids = document
+        .select(&articles)
+        .filter_map(|article| {
+            article
+                .attr("id")?
+                .strip_prefix("post-")?
+                .parse::<u64>()
+                .ok()
+        })
+        .take(100)
+        .collect();
+    let next_link = format!("/page/{}/", page.saturating_add(1));
+    let links = Selector::parse("a[href]").unwrap();
+    let has_next = document.select(&links).any(|link| {
+        link.attr("href").is_some_and(|href| {
+            href.trim_end_matches('/')
+                .ends_with(next_link.trim_end_matches('/'))
+        })
+    });
+    (ids, has_next)
+}
+
 pub async fn load_trainer(client: &Client, id: u64) -> Result<Trainer, String> {
     let post: Post = client
         .get(format!("{SITE}/wp-json/wp/v2/posts/{id}"))
-        .query(&[("_fields", FIELDS)])
+        .query(&[("_fields", FIELDS), ("_embed", "wp:featuredmedia")])
         .send()
         .await
         .map_err(network_error)?
@@ -281,6 +404,15 @@ mod tests {
     }
 
     #[test]
+    fn matches_the_homepage_order_and_pagination() {
+        let html = r#"<article id="post-12" class="category-trainer"></article>
+            <article id="post-86"></article><article id="post-43" class="category-trainer"></article>
+            <a href="https://flingtrainer.com/page/2/">Next</a>"#;
+        assert_eq!(homepage_order(html, 1), (vec![12, 43], true));
+        assert_eq!(homepage_order(html, 2), (vec![12, 43], false));
+    }
+
+    #[test]
     fn decodes_trainer_summary_and_platforms() {
         let summary = r#"<p>15 Options · Game Version: <svg><title>Steam</title></svg><svg><title>Xbox/Game Pass</title></svg> v1.0-v2.0+ · Last Updated: 2026.11.26<!--more--></p>"#;
         let trainer = Trainer::from(Post {
@@ -292,6 +424,7 @@ mod tests {
                 rendered: summary.into(),
             },
             modified_gmt: "2026-11-27T00:00:00".into(),
+            embedded: Embedded::default(),
             link: format!("{SITE}/trainer/demo/"),
         });
         assert_eq!(trainer.title, "Game & Studio");

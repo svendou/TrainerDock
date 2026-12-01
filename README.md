@@ -4,7 +4,7 @@ TrainerDock 是一款 Windows 桌面应用，可搜索 FLiNG 修改器、收藏�
 
 ## 安装与使用
 
-从 [GitHub Releases](../../releases/latest) 下载 Windows x64 的 `-setup.exe` 并安装。安装包附带 WebView2 离线安装程序。
+从 [GitHub Releases](../../releases/latest) 下载 Windows x64 的 `-setup.exe` 并安装。安装器会在需要时联网安装 WebView2。
 
 - 在「发现」中输入游戏名称，搜索结果来自 FLiNG 公开目录。
 - 打开游戏后，按兼容版本选择要下载的独立版。文件按游戏和版本保存在本地，可从「我的库」打开下载目录。
