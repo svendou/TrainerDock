@@ -14,6 +14,59 @@ pub struct LocalFile {
     pub size: u64,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingFile {
+    pub id: u64,
+    pub key: String,
+    pub root_id: String,
+    pub name: String,
+    pub downloaded_at: u64,
+}
+
+/// Version folders that recorded a completed download but no longer contain
+/// the trainer, which usually means antivirus quarantined or deleted it.
+pub async fn missing(roots: &[std::path::PathBuf]) -> Vec<MissingFile> {
+    let mut result = Vec::new();
+    for root in roots {
+        let Ok(mut entries) = tokio::fs::read_dir(root).await else {
+            continue;
+        };
+        let id_for_root = root_id(root);
+        while let Ok(Some(game)) = entries.next_entry().await {
+            let Some(id) = game
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let Ok(mut versions) = tokio::fs::read_dir(game.path()).await else {
+                continue;
+            };
+            while let Ok(Some(version)) = versions.next_entry().await {
+                let key = version.file_name().to_string_lossy().into_owned();
+                if !valid_version_key(&key) {
+                    continue;
+                }
+                let Some(record) = crate::download::read_record(&version.path()).await else {
+                    continue;
+                };
+                if crate::download::find_file(&version.path()).await.is_none() {
+                    result.push(MissingFile {
+                        id,
+                        key,
+                        root_id: id_for_root.clone(),
+                        name: record.name,
+                        downloaded_at: record.downloaded_at,
+                    });
+                }
+            }
+        }
+    }
+    result
+}
+
 pub fn root_id(root: &Path) -> String {
     format!("{:x}", Sha256::digest(root.to_string_lossy().as_bytes()))
 }

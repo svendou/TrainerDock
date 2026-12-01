@@ -1,12 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod catalog;
 mod download;
 mod library;
 mod scanner;
 mod settings;
+mod system;
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::Url;
@@ -16,7 +25,11 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use catalog::{CatalogPage, Trainer, Version};
-use settings::{Preferences, ProxyMode, Settings, Store};
+use settings::{Options, Preferences, ProxyMode, Settings, Store};
+
+/// Cancellation flags of downloads in progress, keyed by trainer id.
+#[derive(Default)]
+struct Transfers(Mutex<HashMap<u64, Arc<AtomicBool>>>);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +38,14 @@ struct Details {
     versions: Vec<Version>,
     has_auto: bool,
     has_downloads: bool,
+}
+
+async fn blocking<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|_| "后台任务意外中断。".to_string())?
 }
 
 #[tauri::command]
@@ -64,14 +85,24 @@ struct Progress {
     total: Option<u64>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Downloaded {
+    name: String,
+    extracted: bool,
+    extract_error: Option<String>,
+}
+
 #[tauri::command]
 async fn download_version(
     id: u64,
     key: Option<String>,
     progress: Channel<Progress>,
     state: State<'_, Store>,
-) -> Result<(), String> {
+    transfers: State<'_, Transfers>,
+) -> Result<Downloaded, String> {
     let (client, roots) = state.snapshot()?;
+    let options = state.settings()?.options;
     let trainer = catalog::load_trainer(&client, id).await?;
     let (versions, _) = catalog::versions(&client, &trainer).await?;
     let version = match key {
@@ -85,25 +116,80 @@ async fn download_version(
             .ok_or("没有可下载的独立版，请查看来源页面。")?,
     };
     for root in &roots {
-        if download::find_file(&root.join(id.to_string()).join(&version.key))
-            .await
-            .is_some()
+        if let Some(file) = download::find_file(&root.join(id.to_string()).join(&version.key)).await
         {
-            return Ok(());
+            return Ok(Downloaded {
+                name: file_name(&file),
+                extracted: false,
+                extract_error: None,
+            });
         }
     }
+    let cancel = Arc::new(AtomicBool::new(false));
+    transfers
+        .0
+        .lock()
+        .map_err(|_| "下载队列暂时不可用。")?
+        .insert(id, cancel.clone());
     let folder = roots[0].join(id.to_string()).join(&version.key);
-    download::save(
+    let result = download::save(
         &client,
         &folder,
         &version.url,
         &version.name,
+        &cancel,
         |bytes, total| {
             let _ = progress.send(Progress { bytes, total });
         },
     )
-    .await?;
-    Ok(())
+    .await;
+    if let Ok(mut active) = transfers.0.lock() {
+        active.remove(&id);
+    }
+    let file = result?;
+    let mut done = Downloaded {
+        name: file_name(&file),
+        extracted: false,
+        extract_error: None,
+    };
+    if options.auto_extract && has_ext(&file, "zip") {
+        let (archive, target) = (file.clone(), folder.clone());
+        match blocking(move || download::extract_zip(&archive, &target)).await {
+            Ok(_) => {
+                done.extracted = true;
+                if let Some(found) = download::find_file(&folder).await {
+                    done.name = file_name(&found);
+                }
+            }
+            Err(error) => done.extract_error = Some(error),
+        }
+    }
+    Ok(done)
+}
+
+#[tauri::command]
+fn cancel_download(id: u64, transfers: State<'_, Transfers>) -> Result<bool, String> {
+    let active = transfers.0.lock().map_err(|_| "下载队列暂时不可用。")?;
+    Ok(match active.get(&id) {
+        Some(flag) => {
+            flag.store(true, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    })
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn has_ext(path: &Path, wanted: &str) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
 }
 
 #[tauri::command]
@@ -112,6 +198,12 @@ async fn local_library(
 ) -> Result<BTreeMap<u64, Vec<library::LocalFile>>, String> {
     let (_, roots) = state.snapshot()?;
     Ok(library::scan(&roots).await)
+}
+
+#[tauri::command]
+async fn missing_files(state: State<'_, Store>) -> Result<Vec<library::MissingFile>, String> {
+    let (_, roots) = state.snapshot()?;
+    Ok(library::missing(&roots).await)
 }
 
 #[tauri::command]
@@ -126,7 +218,13 @@ async fn open_downloads(app: AppHandle, state: State<'_, Store>) -> Result<(), S
         .map_err(download::disk_error)
 }
 
-async fn local_file(state: &Store, id: u64, key: &str, root_id: &str) -> Result<PathBuf, String> {
+/// Resolves the version folder of a downloaded trainer inside a known root.
+fn version_folder(
+    state: &Store,
+    id: u64,
+    key: &str,
+    root_id: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let missing = "该文件已移动或删除，请刷新我的修改器。";
     let (_, roots) = state.snapshot()?;
     let root = roots
@@ -137,6 +235,12 @@ async fn local_file(state: &Store, id: u64, key: &str, root_id: &str) -> Result<
         return Err(missing.into());
     }
     let folder = root.join(id.to_string()).join(key);
+    Ok((root, folder))
+}
+
+async fn local_file(state: &Store, id: u64, key: &str, root_id: &str) -> Result<PathBuf, String> {
+    let missing = "该文件已移动或删除，请刷新我的修改器。";
+    let (root, folder) = version_folder(state, id, key, root_id)?;
     let file = download::find_file(&folder).await.ok_or(missing)?;
     settings::canonical_in_root(&root, &file).ok_or_else(|| missing.into())
 }
@@ -155,6 +259,7 @@ async fn show_local_file(
         .map_err(download::disk_error)
 }
 
+/// Deletes a downloaded version, including extracted files and its record.
 #[tauri::command]
 async fn remove_local_file(
     id: u64,
@@ -162,14 +267,39 @@ async fn remove_local_file(
     root_id: String,
     state: State<'_, Store>,
 ) -> Result<(), String> {
-    let file = local_file(&state, id, &key, &root_id).await?;
-    tokio::fs::remove_file(&file)
+    let (root, folder) = version_folder(&state, id, &key, &root_id)?;
+    let folder = settings::canonical_in_root(&root, &folder)
+        .ok_or("该文件已移动或删除，请刷新我的修改器。")?;
+    tokio::fs::remove_dir_all(&folder)
         .await
         .map_err(download::disk_error)?;
-    if let Some(folder) = file.parent() {
-        let _ = tokio::fs::remove_dir(folder).await;
+    if let Some(game) = folder.parent() {
+        let _ = tokio::fs::remove_dir(game).await;
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn extract_local(
+    id: u64,
+    key: String,
+    root_id: String,
+    state: State<'_, Store>,
+) -> Result<String, String> {
+    let file = local_file(&state, id, &key, &root_id).await?;
+    if !has_ext(&file, "zip") {
+        return Ok(file_name(&file));
+    }
+    let folder = file.parent().ok_or("无法解压此文件。")?.to_path_buf();
+    let (archive, target) = (file.clone(), folder.clone());
+    blocking(move || download::extract_zip(&archive, &target)).await?;
+    let found = download::find_file(&folder)
+        .await
+        .ok_or("压缩包中没有找到修改器。")?;
+    if has_ext(&found, "zip") {
+        return Err("压缩包中没有找到 EXE 修改器，请打开文件位置查看。".into());
+    }
+    Ok(file_name(&found))
 }
 
 #[tauri::command]
@@ -234,6 +364,12 @@ fn save_settings(
 }
 
 #[tauri::command]
+fn save_options(options: Options, state: State<'_, Store>) -> Result<Preferences, String> {
+    state.set_options(options)?;
+    state.preferences()
+}
+
+#[tauri::command]
 fn set_startup(enabled: bool) -> Result<(), String> {
     settings::set_auto_start(enabled)
 }
@@ -269,9 +405,15 @@ async fn choose_directory(
 
 #[tauri::command]
 async fn scan_games() -> Result<Vec<scanner::Game>, String> {
-    tauri::async_runtime::spawn_blocking(scanner::scan)
-        .await
-        .map_err(|_| "本机游戏扫描失败。".into())
+    blocking(|| Ok(scanner::scan())).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Launched {
+    backup: Option<String>,
+    backup_error: Option<String>,
+    elevated: bool,
 }
 
 #[tauri::command]
@@ -279,45 +421,98 @@ async fn launch_trainer(
     id: u64,
     key: String,
     root_id: String,
+    with_game: bool,
     app: AppHandle,
     state: State<'_, Store>,
-) -> Result<(), String> {
+) -> Result<Launched, String> {
     let file = local_file(&state, id, &key, &root_id).await?;
-    if !file
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-    {
-        return Err("此版本是压缩包。请先在文件所在目录解压。".into());
+    if !has_ext(&file, "exe") {
+        return Err("此版本是压缩包。请先解压后再启动。".into());
     }
-    app.opener()
-        .open_path(file.to_string_lossy(), None::<&str>)
-        .map_err(|error| format!("无法启动修改器：{error}"))
+    let config = state.settings()?;
+    let mut launched = Launched {
+        backup: None,
+        backup_error: None,
+        elevated: config.options.run_as_admin,
+    };
+    if config.options.backup_before_launch {
+        if let Some(source) = config.save_directories.get(&id).cloned() {
+            let data_dir = state.data_dir().to_path_buf();
+            let keep = config.options.backup_keep as usize;
+            match blocking(move || {
+                let made = backup::create(&data_dir, id, &source, "auto")?;
+                backup::prune(&data_dir, id, keep);
+                Ok(made)
+            })
+            .await
+            {
+                Ok(made) => launched.backup = Some(made.name),
+                Err(error) => launched.backup_error = Some(error),
+            }
+        }
+    }
+    if config.options.run_as_admin {
+        let target = file.clone();
+        blocking(move || system::launch_elevated(&target)).await?;
+    } else {
+        app.opener()
+            .open_path(file.to_string_lossy(), None::<&str>)
+            .map_err(|error| format!("无法启动修改器：{error}"))?;
+    }
+    if with_game {
+        if let Some(game) = config.game_links.get(&id).cloned() {
+            start_game(&app, &game).await?;
+        }
+    }
+    Ok(launched)
+}
+
+/// Lowercase image names of all running processes; the UI matches them with
+/// downloaded trainer file names to show which trainers are running.
+#[tauri::command]
+async fn running_processes() -> Result<Vec<String>, String> {
+    blocking(|| Ok(system::running_images())).await
 }
 
 #[tauri::command]
-async fn local_sha256(
+async fn stop_trainer(
     id: u64,
     key: String,
     root_id: String,
     state: State<'_, Store>,
-) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
+) -> Result<(), String> {
     let file = local_file(&state, id, &key, &root_id).await?;
-    let mut file = tokio::fs::File::open(file)
-        .await
-        .map_err(download::disk_error)?;
-    let mut digest = Sha256::new();
-    use tokio::io::AsyncReadExt;
-    let mut buffer = vec![0; 65536];
-    loop {
-        let count = file.read(&mut buffer).await.map_err(download::disk_error)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
+    let name = file_name(&file);
+    blocking(move || system::stop_image(&name)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Verification {
+    sha256: String,
+    recorded: Option<String>,
+    matches: Option<bool>,
+}
+
+#[tauri::command]
+async fn verify_local(
+    id: u64,
+    key: String,
+    root_id: String,
+    state: State<'_, Store>,
+) -> Result<Verification, String> {
+    let file = local_file(&state, id, &key, &root_id).await?;
+    let sha256 = download::sha256_file(&file).await?;
+    let record = match file.parent() {
+        Some(folder) => download::read_record(folder).await,
+        None => None,
     }
-    Ok(format!("{:x}", digest.finalize()))
+    .filter(|record| record.name == file_name(&file));
+    Ok(Verification {
+        matches: record.as_ref().map(|record| record.sha256 == sha256),
+        recorded: record.map(|record| record.sha256),
+        sha256,
+    })
 }
 
 #[tauri::command]
@@ -327,10 +522,137 @@ fn open_home(app: AppHandle) -> Result<(), String> {
         .map_err(|_| "无法打开 FLiNG 官网。".into())
 }
 
+#[tauri::command]
+async fn defender_status(state: State<'_, Store>) -> Result<system::DefenderStatus, String> {
+    let (_, roots) = state.snapshot()?;
+    let root = roots[0].clone();
+    blocking(move || Ok(system::defender_status(&root))).await
+}
+
+#[tauri::command]
+async fn defender_exclude(state: State<'_, Store>) -> Result<system::DefenderStatus, String> {
+    let (_, roots) = state.snapshot()?;
+    let root = roots[0].clone();
+    blocking(move || {
+        system::add_exclusion(&root)?;
+        Ok(system::defender_status(&root))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn choose_save_directory(
+    id: u64,
+    reset: bool,
+    app: AppHandle,
+    state: State<'_, Store>,
+) -> Result<Preferences, String> {
+    if reset {
+        state.set_save_directory(id, None)?;
+    } else if let Some(folder) = app
+        .dialog()
+        .file()
+        .set_title("选择这款游戏的存档目录")
+        .blocking_pick_folder()
+    {
+        let folder = folder.into_path().map_err(download::disk_error)?;
+        state.set_save_directory(id, Some(folder))?;
+    }
+    state.preferences()
+}
+
+#[tauri::command]
+async fn list_backups(id: u64, state: State<'_, Store>) -> Result<Vec<backup::Backup>, String> {
+    let data_dir = state.data_dir().to_path_buf();
+    blocking(move || Ok(backup::list(&data_dir, id))).await
+}
+
+fn save_directory(state: &Store, id: u64) -> Result<PathBuf, String> {
+    state
+        .settings()?
+        .save_directories
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| "请先选择这款游戏的存档目录。".into())
+}
+
+#[tauri::command]
+async fn create_backup(id: u64, state: State<'_, Store>) -> Result<backup::Backup, String> {
+    let source = save_directory(&state, id)?;
+    let data_dir = state.data_dir().to_path_buf();
+    blocking(move || backup::create(&data_dir, id, &source, "manual")).await
+}
+
+#[tauri::command]
+async fn restore_backup(id: u64, name: String, state: State<'_, Store>) -> Result<(), String> {
+    let target = save_directory(&state, id)?;
+    let data_dir = state.data_dir().to_path_buf();
+    blocking(move || backup::restore(&data_dir, id, &name, &target)).await
+}
+
+#[tauri::command]
+async fn delete_backup(id: u64, name: String, state: State<'_, Store>) -> Result<(), String> {
+    let data_dir = state.data_dir().to_path_buf();
+    blocking(move || backup::delete(&data_dir, id, &name)).await
+}
+
+#[tauri::command]
+async fn open_backups(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
+    let folder = backup::folder(state.data_dir(), id);
+    tokio::fs::create_dir_all(&folder)
+        .await
+        .map_err(download::disk_error)?;
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(download::disk_error)
+}
+
+#[tauri::command]
+fn link_game(
+    id: u64,
+    game: Option<String>,
+    state: State<'_, Store>,
+) -> Result<Preferences, String> {
+    state.set_game_link(id, game.filter(|game| !game.trim().is_empty()))?;
+    state.preferences()
+}
+
+async fn start_game(app: &AppHandle, game_id: &str) -> Result<(), String> {
+    let wanted = game_id.to_owned();
+    let game = blocking(move || {
+        scanner::scan()
+            .into_iter()
+            .find(|game| game.id == wanted)
+            .ok_or_else(|| "没有在本机找到关联的游戏，请重新扫描后再关联。".to_string())
+    })
+    .await?;
+    if game.launch.is_empty() {
+        return Err("这款游戏不支持从 TrainerDock 启动。".into());
+    }
+    let opened = if game.launch.contains("://") {
+        app.opener().open_url(&game.launch, None::<&str>)
+    } else {
+        app.opener().open_path(&game.launch, None::<&str>)
+    };
+    opened.map_err(|_| "无法启动游戏。".into())
+}
+
+#[tauri::command]
+async fn launch_game(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
+    let game = state
+        .settings()?
+        .game_links
+        .get(&id)
+        .cloned()
+        .ok_or("请先在详情中关联本机游戏。")?;
+    start_game(&app, &game).await
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .manage(Transfers::default())
         .setup(|app| {
             let data_dir = app.path().app_local_data_dir()?;
             let state = Store::load(data_dir).map_err(std::io::Error::other)?;
@@ -341,21 +663,37 @@ fn main() {
             search,
             scan_games,
             launch_trainer,
-            local_sha256,
+            running_processes,
+            stop_trainer,
+            verify_local,
             open_home,
             details,
             download_version,
+            cancel_download,
             local_library,
+            missing_files,
             open_downloads,
             open_source,
             cover_image,
             show_local_file,
             remove_local_file,
+            extract_local,
             get_settings,
             save_settings,
+            save_options,
             set_startup,
             test_connection,
-            choose_directory
+            choose_directory,
+            defender_status,
+            defender_exclude,
+            choose_save_directory,
+            list_backups,
+            create_backup,
+            restore_backup,
+            delete_backup,
+            open_backups,
+            link_game,
+            launch_game
         ])
         .run(tauri::generate_context!())
         .expect("start TrainerDock");

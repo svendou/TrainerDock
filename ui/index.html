@@ -5,33 +5,52 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TrainerDock</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="polish.css">
   <script src="aliases.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell" id="app-shell">
 
     <header class="titlebar">
       <div class="titlebar-left">
         <div class="app-logo">F</div>
-        <div class="titlebar-title">
-          <span>TrainerDock</span>
-        </div>
+        <div class="titlebar-title"><span>TrainerDock</span></div>
       </div>
-      <div class="titlebar-center">
-        <span class="status-dot"></span>
+      <div class="titlebar-center tb-chip">
+        <span class="status-dot" id="status-dot"></span>
         <span>数据源 <strong style="color:var(--text-primary)">flingtrainer.com</strong></span>
-        <span>·</span>
+        <span style="opacity:.5">·</span>
         <span id="titlebar-sync-time">正在连接</span>
       </div>
-      <div class="titlebar-controls" >
-        <button id="theme" class="win-btn" aria-label="切换主题">◐</button>
+      <div class="titlebar-right">
+        <button class="tb-tool" id="btn-notif" aria-label="通知中心" title="通知中心">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span class="dot-indicator" id="notif-count" hidden></span>
+        </button>
+        <button class="tb-tool" id="theme" aria-label="切换主题" title="切换明暗主题 (Ctrl+Shift+L)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button class="tb-tool" id="btn-help" aria-label="快捷键与帮助" title="快捷键与帮助 (F1)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </button>
       </div>
     </header>
 
     <div class="app-body">
 
       <aside class="sidebar">
+        <div class="sidebar-brand">
+          <div class="sidebar-brand-mark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15.5" cy="11" r="1" fill="currentColor"/><circle cx="17.5" cy="13" r="1" fill="currentColor"/></svg>
+          </div>
+          <div class="sidebar-brand-text">
+            <strong>TrainerDock</strong>
+            <span>FLiNG 修改器管理</span>
+          </div>
+        </div>
+
+        <div class="nav-section-label">浏览</div>
         <button class="nav-item active" data-tab="catalog">
           <span class="nav-item-left">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -40,6 +59,7 @@
           <span class="nav-badge info" id="badge-catalog"></span>
         </button>
 
+        <div class="nav-section-label">我的修改器</div>
         <button class="nav-item" data-tab="library">
           <span class="nav-item-left">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
@@ -64,6 +84,15 @@
           <span class="nav-badge info" id="badge-downloads"></span>
         </button>
 
+        <div class="nav-section-label">系统</div>
+        <button class="nav-item" data-tab="security">
+          <span class="nav-item-left">
+            <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span class="nav-text">安全与防误报</span>
+          </span>
+          <span class="nav-badge danger" id="badge-security"></span>
+        </button>
+
         <button class="nav-item" data-tab="settings">
           <span class="nav-item-left">
             <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -71,22 +100,44 @@
           </span>
         </button>
 
+        <div class="sidebar-footer">
+          <div class="guard-card">
+            <div class="guard-card-title">
+              <span>Defender 防误报</span>
+              <span id="sidebar-whitelist-badge" class="tag tag-neutral">检测中</span>
+            </div>
+            <div class="muted" style="font-size:11px;">下载目录是否已加入排除项</div>
+            <div class="guard-meter"><div id="sidebar-guard-meter" style="width:20%"></div></div>
+            <button class="btn btn-secondary btn-sm" style="width:100%" id="btn-guard">查看详情</button>
+          </div>
+          <div class="sidebar-mini-row">
+            <span id="app-version">TrainerDock</span>
+            <button class="sidebar-collapse-btn" id="btn-collapse" aria-label="折叠侧边栏" title="折叠/展开侧边栏 (Ctrl+B)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+          </div>
+        </div>
       </aside>
 
 
       <main class="main-area">
 
         <div class="topbar">
-          <div class="search-wrap">
+          <div class="page-heading">
+            <h1 id="page-title">发现</h1>
+            <p id="page-subtitle">FLiNG 最近更新的修改器</p>
+          </div>
+          <div class="search-wrap" id="search-wrap">
             <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="global-search" class="search-input" type="text" placeholder="搜索游戏名称" aria-label="搜索游戏名称" maxlength="120" />
+            <input id="global-search" class="search-input" type="text" placeholder="搜索游戏名称（支持中文名与简称）" aria-label="搜索游戏名称" maxlength="120" />
+            <button class="search-clear" id="search-clear" aria-label="清空搜索">✕</button>
             <span class="search-kbd">Ctrl K</span>
           </div>
           <div class="topbar-actions">
             <button class="btn btn-secondary" id="btn-sync-site">
-              <span>↻</span> 刷新目录
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              刷新目录
             </button>
-
           </div>
         </div>
 
@@ -96,13 +147,16 @@
 
         <footer class="statusbar">
           <div class="statusbar-group">
-            <span id="status-running" hidden></span>
-            <span id="status-library"></span>
+            <span class="sb-item" id="status-running">运行中 0</span>
+            <span class="sb-sep"></span>
+            <span class="sb-item" id="status-library"></span>
+            <span class="sb-sep"></span>
+            <span class="sb-item" id="status-downloads">下载空闲</span>
           </div>
           <div class="statusbar-group">
-            <span>来源 <strong id="status-mirror" style="color:var(--text-primary)">FLiNG</strong></span>
-            <span>|</span>
-            <a id="official" href="https://flingtrainer.com/">访问原官网 flingtrainer.com ↗</a>
+            <span class="sb-item">来源 <strong id="status-mirror" style="color:var(--text-secondary)">FLiNG</strong></span>
+            <span class="sb-sep"></span>
+            <a id="official" href="https://flingtrainer.com/">访问原官网 ↗</a>
           </div>
         </footer>
       </main>
@@ -114,6 +168,12 @@
     <div class="drawer" id="detail-drawer" role="dialog" aria-modal="true" aria-label="修改器详情" tabindex="-1"></div>
   </div>
 
+  <div class="modal-backdrop" id="modal-backdrop">
+    <div class="modal" id="modal" role="dialog" aria-modal="true" tabindex="-1"></div>
+  </div>
+
+  <div class="popover" id="notif-popover" role="dialog" aria-label="通知中心"></div>
+  <div class="ctx-menu" id="ctx-menu" role="menu"></div>
 
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 

@@ -1,10 +1,37 @@
 use serde::Serialize;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Game {
+    /// Stable identifier such as `steam:1245620`, used to link a trainer to a game.
+    pub id: String,
     title: String,
     platform: &'static str,
     version: String,
+    can_launch: bool,
+    /// Launcher URI or executable path. Never sent to the UI.
+    #[serde(skip)]
+    pub launch: String,
+}
+
+impl Game {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn new(
+        id: String,
+        title: String,
+        platform: &'static str,
+        version: String,
+        launch: String,
+    ) -> Self {
+        Self {
+            id,
+            title,
+            platform,
+            version,
+            can_launch: !launch.is_empty(),
+            launch,
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -50,11 +77,20 @@ pub fn scan() -> Vec<Game> {
                     let field = |key| data.lines().find_map(|line| vdf_value(line, key));
                     if let (Some(title), Some(folder)) = (field("name"), field("installdir")) {
                         if steamapps.join("common").join(folder).is_dir() {
-                            games.push(Game {
+                            let app = field("appid").unwrap_or_default();
+                            let launch =
+                                if app.bytes().all(|b| b.is_ascii_digit()) && !app.is_empty() {
+                                    format!("steam://rungameid/{app}")
+                                } else {
+                                    String::new()
+                                };
+                            games.push(Game::new(
+                                format!("steam:{app}"),
                                 title,
-                                platform: "Steam",
-                                version: field("buildid").unwrap_or_default(),
-                            });
+                                "Steam",
+                                field("buildid").unwrap_or_default(),
+                                launch,
+                            ));
                         }
                     }
                 }
@@ -77,14 +113,32 @@ pub fn scan() -> Vec<Game> {
                                 .as_str()
                                 .or_else(|| path.file_name().and_then(|name| name.to_str()));
                             if let Some(title) = title {
-                                games.push(Game {
-                                    title: title.into(),
-                                    platform: "Epic",
-                                    version: entry["AppVersion"]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .into(),
-                                });
+                                let app = entry["AppName"].as_str().unwrap_or_default();
+                                let safe = |value: &str| {
+                                    value
+                                        .chars()
+                                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+                                };
+                                let namespace = entry["NamespaceId"].as_str().unwrap_or_default();
+                                let item = entry["ItemId"].as_str().unwrap_or_default();
+                                let launch = if app.is_empty() || !safe(app) {
+                                    String::new()
+                                } else if !namespace.is_empty()
+                                    && !item.is_empty()
+                                    && safe(namespace)
+                                    && safe(item)
+                                {
+                                    format!("com.epicgames.launcher://apps/{namespace}%3A{item}%3A{app}?action=launch&silent=true")
+                                } else {
+                                    format!("com.epicgames.launcher://apps/{app}?action=launch&silent=true")
+                                };
+                                games.push(Game::new(
+                                    format!("epic:{app}"),
+                                    title.into(),
+                                    "Epic",
+                                    entry["AppVersion"].as_str().unwrap_or_default().into(),
+                                    launch,
+                                ));
                             }
                         }
                     }
@@ -98,7 +152,7 @@ pub fn scan() -> Vec<Game> {
     ] {
         if let Ok(entries) = machine.open_subkey(registry) {
             for id in entries.enum_keys().flatten() {
-                let Ok(game) = entries.open_subkey(id) else {
+                let Ok(game) = entries.open_subkey(&id) else {
                     continue;
                 };
                 if let (Ok(title), Ok(path)) = (
@@ -106,11 +160,18 @@ pub fn scan() -> Vec<Game> {
                     game.get_value::<String, _>("path"),
                 ) {
                     if PathBuf::from(path).is_dir() {
-                        games.push(Game {
+                        let exe = game
+                            .get_value::<String, _>("exe")
+                            .ok()
+                            .filter(|exe| PathBuf::from(exe).is_file())
+                            .unwrap_or_default();
+                        games.push(Game::new(
+                            format!("gog:{id}"),
                             title,
-                            platform: "GOG",
-                            version: game.get_value("ver").unwrap_or_default(),
-                        });
+                            "GOG",
+                            game.get_value("ver").unwrap_or_default(),
+                            exe,
+                        ));
                     }
                 }
             }
