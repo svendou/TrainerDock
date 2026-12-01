@@ -12,6 +12,14 @@ TrainerDock 是一款 Windows 桌面应用，可搜索 FLiNG 修改器、收藏�
 
 TrainerDock 按需从原站下载并保存文件。双击运行文件由你在 Windows 中操作。本项目是 [FLiNG Trainer](https://flingtrainer.com/) 的第三方客户端。
 
+## 0.2.5 新增
+
+- 界面升级：卡片封面、通知中心、右键菜单、折叠侧边栏、快捷键（F1 查看）。
+- 下载队列：可设置同时下载数，支持排队、取消与重试，ZIP 下载后可自动解压并直接启动。
+- 安全与防误报：检测下载目录是否在 Windows Defender 排除项，一键加白（需 UAC 授权）；记录并校验 SHA-256；发现文件被杀毒软件删除时提醒。
+- 启动增强：可选以管理员身份启动、关联本机游戏并一起启动、显示与停止运行中的修改器。
+- 存档备份：为每款游戏选择存档目录，启动前自动备份，可手动备份与还原。
+
 ## 开发
 
 需要 Rust stable、Node.js 24 和 Windows 的 MSVC 构建工具。Windows 端开发还需安装 WebView2 Runtime。

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -18,6 +19,38 @@ pub enum ProxyMode {
     Custom,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Options {
+    pub max_concurrent: u8,
+    pub auto_extract: bool,
+    pub run_as_admin: bool,
+    pub backup_before_launch: bool,
+    pub backup_keep: u8,
+    pub notify_updates: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            max_concurrent: 2,
+            auto_extract: true,
+            run_as_admin: false,
+            backup_before_launch: true,
+            backup_keep: 5,
+            notify_updates: true,
+        }
+    }
+}
+
+impl Options {
+    fn normalized(mut self) -> Self {
+        self.max_concurrent = self.max_concurrent.clamp(1, 5);
+        self.backup_keep = self.backup_keep.clamp(1, 30);
+        self
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -25,6 +58,11 @@ pub struct Settings {
     pub proxy_address: String,
     pub download_directory: Option<PathBuf>,
     previous_directories: Vec<PathBuf>,
+    pub options: Options,
+    /// Per-trainer game save folder used for backups, keyed by trainer id.
+    pub save_directories: BTreeMap<u64, PathBuf>,
+    /// Per-trainer local game binding (scanner game id), keyed by trainer id.
+    pub game_links: BTreeMap<u64, String>,
 }
 
 pub struct Runtime {
@@ -44,6 +82,10 @@ pub struct Preferences {
     proxy_address: String,
     download_directory: PathBuf,
     auto_start: bool,
+    options: Options,
+    save_directories: BTreeMap<u64, PathBuf>,
+    game_links: BTreeMap<u64, String>,
+    version: &'static str,
 }
 
 pub fn client(settings: &Settings) -> Result<Client, String> {
@@ -123,7 +165,54 @@ impl Store {
             proxy_address: settings.proxy_address.clone(),
             download_directory: self.active_root(settings),
             auto_start: auto_start()?,
+            options: settings.options.clone(),
+            save_directories: settings.save_directories.clone(),
+            game_links: settings.game_links.clone(),
+            version: env!("CARGO_PKG_VERSION"),
         })
+    }
+
+    pub fn settings(&self) -> Result<Settings, String> {
+        Ok(self.access()?.settings.clone())
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn set_options(&self, options: Options) -> Result<(), String> {
+        self.modify(|settings| settings.options = options.normalized())
+    }
+
+    pub fn set_save_directory(&self, id: u64, folder: Option<PathBuf>) -> Result<(), String> {
+        self.modify(|settings| match folder {
+            Some(folder) => {
+                settings.save_directories.insert(id, folder);
+            }
+            None => {
+                settings.save_directories.remove(&id);
+            }
+        })
+    }
+
+    pub fn set_game_link(&self, id: u64, game: Option<String>) -> Result<(), String> {
+        self.modify(|settings| match game {
+            Some(game) => {
+                settings.game_links.insert(id, game);
+            }
+            None => {
+                settings.game_links.remove(&id);
+            }
+        })
+    }
+
+    fn modify(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut runtime = self.access()?;
+        let mut settings = runtime.settings.clone();
+        change(&mut settings);
+        self.persist(&settings)?;
+        runtime.settings = settings;
+        Ok(())
     }
 
     pub fn update(&self, mode: ProxyMode, address: String) -> Result<(), String> {
@@ -269,5 +358,20 @@ mod tests {
         }
         assert!(valid_version_key(&"0abcdef1".repeat(8)));
         assert!(!valid_version_key("../download"));
+    }
+
+    #[test]
+    fn clamps_options_and_reads_old_settings() {
+        let options = Options {
+            max_concurrent: 0,
+            backup_keep: 99,
+            ..Options::default()
+        }
+        .normalized();
+        assert_eq!(options.max_concurrent, 1);
+        assert_eq!(options.backup_keep, 30);
+        let old: Settings = serde_json::from_str(r#"{"proxyMode":"direct"}"#).unwrap();
+        assert_eq!(old.options.max_concurrent, 2);
+        assert!(old.options.auto_extract);
     }
 }
