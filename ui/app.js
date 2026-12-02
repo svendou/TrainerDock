@@ -729,9 +729,9 @@ function fileArgs(id, file) {
   return { id, key: file.key, rootId: file.rootId };
 }
 
-async function launchFile(trainer, file, withGame) {
+async function launchFile(trainer, file, withGame, panelMode = false) {
   if (withGame === undefined) withGame = Boolean(prefs?.gameLinks?.[trainer.id]) && selection?.withGame !== false;
-  const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), withGame });
+  const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), withGame, panelMode });
   notify("已启动 " + labelFor(trainer) + (result.elevated ? "（管理员）" : ""), "success");
   if (result.backup) notify("已自动备份存档。", "info");
   if (result.backupError) notify("存档备份失败：" + result.backupError, "warn");
@@ -1246,7 +1246,7 @@ async function openDetails(trainer, trigger) {
   $("drawer-backdrop").classList.add("open");
   renderDetails();
   $("detail-drawer").focus();
-  await loadDetails(selection);
+  await Promise.all([loadDetails(selection), refreshTrainerPanel(selection)]);
 }
 
 async function loadDetails(current) {
@@ -1287,8 +1287,98 @@ async function loadBackups() {
 
 function setDrawerTab(tab) {
   selection.tab = tab;
+  $("detail-drawer").querySelector(".drawer-body").scrollTop = 0;
+  if (tab === "panel") void refreshTrainerPanel(selection);
   if (tab === "saves" && !selection.backups) void loadBackups();
   renderDetails();
+}
+
+async function refreshTrainerPanel(current) {
+  const request = (current.panelRequest ?? 0) + 1;
+  current.panelRequest = request;
+  const panel = await invoke("trainer_panel", { id: current.trainer.id }).catch(() => undefined);
+  if (selection !== current || current.panelRequest !== request || panel === undefined) return;
+  const previous = current.panel?.session;
+  const next = panel?.session;
+  if (current.panel && panel && previous?.ready === next?.ready &&
+      previous?.minimized === next?.minimized && previous?.rootId === next?.rootId) return;
+  if (panel === current.panel) return;
+  const hadPanel = Boolean(current.panel);
+  current.panel = panel;
+  if (!hadPanel || current.tab === "panel") renderDetails();
+}
+
+function trainerPanelTab(current) {
+  const { trainer, panel } = current;
+  const { session, shortcuts, versionKey } = panel;
+  const files = localFiles(trainer.id);
+  const matching = files.filter((file) => file.key === versionKey);
+  const executable = matching.find((file) => /\.exe$/i.test(file.name));
+  const archive = matching.find((file) => /\.zip$/i.test(file.name));
+  const version = current.data?.versions.find((entry) => entry.key === versionKey);
+  const admin = prefs?.options?.runAsAdmin;
+  const independent = !session && executable && isRunning(executable);
+  const status = session ? (!session.ready ? "等待修改器窗口…" : session.minimized ? "修改器在后台运行" : "原窗口已打开")
+    : independent ? "原窗口正在运行"
+      : executable ? "可从面板启动" : archive ? "待解压" : "待下载";
+  const controls = h("div", "trainer-panel-actions");
+  const update = async (action, control) => {
+    control.disabled = true;
+    try { await action(); }
+    finally {
+      control.disabled = false;
+      await refreshTrainerPanel(current);
+    }
+  };
+  if (session) {
+    const show = button(session.minimized ? "显示原窗口" : "最小化原窗口", () => update(
+      () => invoke("set_trainer_panel_minimized", { minimized: !session.minimized }), show), "secondary");
+    const stop = button("关闭修改器", () => update(async () => {
+      await invoke("stop_trainer", { id: trainer.id, key: versionKey, rootId: session.rootId });
+    }, stop), "ghost", "stop");
+    show.disabled = stop.disabled = !session.ready;
+    controls.append(show, stop);
+  } else if (independent) {
+    controls.append(button("返回文件与启动", () => setDrawerTab("files"), "secondary"));
+  } else if (executable) {
+    const start = button("在后台启动", () => update(() => launchFile(trainer, executable, undefined, true), start), "primary", "play");
+    start.disabled = Boolean(admin);
+    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable), admin ? "primary" : "secondary"));
+  } else if (archive) {
+    const extract = button("解压", () => update(() => extractFile(trainer, archive), extract), "primary", "box");
+    controls.append(extract);
+  } else if (version) {
+    controls.append(button("下载适配版本", () => enqueueDownload(trainer, versionKey), "primary", "download"));
+  } else {
+    controls.append(button("查看下载版本", () => setDrawerTab("files"), "secondary"));
+  }
+  const feedback = h("p", { class: "trainer-panel-feedback muted", role: "status" });
+  const rows = shortcuts.map(({ label, key }) => {
+    const trigger = button("触发", async () => {
+      trigger.disabled = true;
+      try {
+        await invoke("trigger_trainer_panel_shortcut", { key });
+        feedback.textContent = "已发送 Num " + key + "。";
+      } catch (error) {
+        feedback.textContent = String(error);
+      } finally {
+        trigger.disabled = !session?.minimized;
+      }
+    }, "secondary");
+    trigger.disabled = !session?.minimized;
+    trigger.setAttribute("aria-label", "触发" + label);
+    return h("li", "trainer-shortcut", h("span", null, label), h("kbd", "kbd", "Num " + key), trigger);
+  });
+  const guidance = independent ? "关闭原窗口后即可从此处启动。"
+    : admin && !session ? "在设置里关闭管理员启动，或使用原窗口。"
+      : "打开 Num Lock 后可在这里触发快捷键。功能状态与数值请在原窗口查看。";
+  return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
+    h("div", "trainer-panel-header",
+      h("div", null, h("h3", null, "The Ascent · v1.0–v20261119"), h("p", { class: "muted", role: "status" }, status)),
+      controls),
+    h("p", "trainer-panel-guidance muted", guidance),
+    h("ul", "trainer-shortcuts", rows),
+    feedback);
 }
 
 function filesTab(trainer, data) {
@@ -1400,13 +1490,25 @@ function renderDetails() {
       trainer.options ? h("span", "tag tag-neutral", trainer.options + " 项功能") : null,
       (trainer.platforms || []).map((name) => h("span", "tag tag-neutral", name)))),
     h("div", "row-actions", quickAction(trainer), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
-  const tabs = h("div", "drawer-tabs", [["files", "文件与启动"], ["saves", "存档备份"]].map(([key, label]) => {
-    const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button" }, label);
+  const sections = [["files", "文件与启动"], ["saves", "存档备份"]];
+  if (selection.panel) sections.splice(1, 0, ["panel", "控制面板"]);
+  const tabs = h("div", "drawer-tabs", sections.map(([key, label]) => {
+    const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key) }, label);
     node.addEventListener("click", () => setDrawerTab(key));
     return node;
   }));
-  const body = h("div", "drawer-body", tab === "saves" ? savesTab(trainer) : filesTab(trainer, data));
-  $("detail-drawer").replaceChildren(hero, title, tabs, body);
+  const drawer = $("detail-drawer");
+  const activeTab = tab === "panel" && selection.panel;
+  const scroll = drawer.querySelector(".drawer-body")?.scrollTop ?? 0;
+  const body = h("div", "drawer-body", activeTab ? trainerPanelTab(selection) : tab === "saves" ? savesTab(trainer) : filesTab(trainer, data));
+  drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
+  const focusedShortcut = activeTab && drawer.contains(document.activeElement)
+    ? document.activeElement.getAttribute("aria-label") : null;
+  drawer.replaceChildren(hero, title, tabs, body);
+  if (focusedShortcut) {
+    [...body.querySelectorAll("button[aria-label]")].find((node) => node.getAttribute("aria-label") === focusedShortcut)?.focus({ preventScroll: true });
+  }
+  body.scrollTop = scroll;
 }
 
 /* -------------------------------------------------------------------- init */
@@ -1519,3 +1621,6 @@ void (async () => {
   if (Object.keys(filesByGame).length) void checkUpdates(true);
 })();
 setInterval(pollRunning, 6000);
+setInterval(() => {
+  if (selection?.panel && !document.hidden) void refreshTrainerPanel(selection);
+}, 1000);

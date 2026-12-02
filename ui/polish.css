@@ -756,3 +756,33 @@ table.data-table tr { transition: background .12s; }
     padding-left: 6px;
   }
 }
+
+/* Trainer control panel */
+.drawer-with-panel .drawer-hero .cover-wrap { max-height: clamp(64px, 15vh, 135px); }
+.drawer-with-panel .drawer-body { min-height: 0; }
+.trainer-panel { container-type: inline-size; }
+.trainer-panel-header {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 10px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+}
+.trainer-panel-header h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+.trainer-panel-header p { margin: 4px 0 0; }
+.trainer-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.trainer-panel-guidance { margin: 12px 0; }
+.trainer-panel :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trainer-shortcuts {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px; margin: 0; padding: 0; list-style: none;
+}
+.trainer-shortcut {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center;
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+  background: var(--bg-card);
+}
+.trainer-shortcut > span { overflow-wrap: anywhere; }
+.trainer-shortcut .kbd { white-space: nowrap; color: var(--text-secondary); }
+.trainer-shortcut .btn, .trainer-panel-actions .btn { min-height: 32px; }
+.trainer-panel-feedback { margin: 10px 0 0; min-height: 1.5em; }
+@container (max-width: 510px) {
+  .trainer-shortcuts { grid-template-columns: minmax(0, 1fr); }
+}

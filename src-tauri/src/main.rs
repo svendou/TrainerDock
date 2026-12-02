@@ -4,6 +4,7 @@ mod backup;
 mod catalog;
 mod download;
 mod library;
+mod panel;
 mod scanner;
 mod settings;
 mod system;
@@ -422,6 +423,7 @@ async fn launch_trainer(
     key: String,
     root_id: String,
     with_game: bool,
+    panel_mode: Option<bool>,
     app: AppHandle,
     state: State<'_, Store>,
 ) -> Result<Launched, String> {
@@ -430,6 +432,15 @@ async fn launch_trainer(
         return Err("此版本是压缩包。请先解压后再启动。".into());
     }
     let config = state.settings()?;
+    let panel_mode = panel_mode.unwrap_or(false);
+    if panel_mode {
+        if id != panel::TRAINER_ID || key != panel::VERSION_KEY || !panel::matches_file(&file) {
+            return Err("此文件的版本未适配，请使用原修改器。".into());
+        }
+        if config.options.run_as_admin {
+            return Err("请关闭设置中的管理员启动，或使用原修改器。".into());
+        }
+    }
     let mut launched = Launched {
         backup: None,
         backup_error: None,
@@ -451,7 +462,10 @@ async fn launch_trainer(
             }
         }
     }
-    if config.options.run_as_admin {
+    if panel_mode {
+        let app = app.clone();
+        blocking(move || app.state::<panel::Panel>().start(&file, root_id)).await?;
+    } else if config.options.run_as_admin {
         let target = file.clone();
         blocking(move || system::launch_elevated(&target)).await?;
     } else {
@@ -467,6 +481,43 @@ async fn launch_trainer(
     Ok(launched)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PanelInfo {
+    version_key: &'static str,
+    shortcuts: &'static [panel::Shortcut],
+    session: Option<panel::Session>,
+}
+
+#[tauri::command]
+fn trainer_panel(id: u64, state: State<'_, panel::Panel>) -> Result<Option<PanelInfo>, String> {
+    if id != panel::TRAINER_ID || !cfg!(windows) {
+        return Ok(None);
+    }
+    Ok(Some(PanelInfo {
+        version_key: panel::VERSION_KEY,
+        shortcuts: &panel::SHORTCUTS,
+        session: state.session()?,
+    }))
+}
+
+#[tauri::command]
+fn set_trainer_panel_minimized(
+    minimized: bool,
+    state: State<'_, panel::Panel>,
+) -> Result<(), String> {
+    state.set_minimized(minimized)
+}
+
+#[tauri::command]
+fn trigger_trainer_panel_shortcut(
+    window: tauri::WebviewWindow,
+    key: u16,
+    state: State<'_, panel::Panel>,
+) -> Result<(), String> {
+    state.trigger(&window, key)
+}
+
 /// Lowercase image names of all running processes; the UI matches them with
 /// downloaded trainer file names to show which trainers are running.
 #[tauri::command]
@@ -480,7 +531,11 @@ async fn stop_trainer(
     key: String,
     root_id: String,
     state: State<'_, Store>,
+    panel: State<'_, panel::Panel>,
 ) -> Result<(), String> {
+    if id == panel::TRAINER_ID && key == panel::VERSION_KEY && panel.stop(&root_id)? {
+        return Ok(());
+    }
     let file = local_file(&state, id, &key, &root_id).await?;
     let name = file_name(&file);
     blocking(move || system::stop_image(&name)).await
@@ -667,6 +722,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Transfers::default())
+        .manage(panel::Panel::default())
         .setup(|app| {
             let legacy_data_dir = app.path().app_local_data_dir()?;
             let data_dir = app.path().local_data_dir()?.join("TrainerDock");
@@ -679,6 +735,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             set_window_appearance,
+            trainer_panel,
+            set_trainer_panel_minimized,
+            trigger_trainer_panel_shortcut,
             search,
             scan_games,
             launch_trainer,

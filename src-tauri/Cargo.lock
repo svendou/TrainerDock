@@ -4769,9 +4769,10 @@ dependencies = [
 
 [[package]]
 name = "trainerdock"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "base64 0.22.1",
+ "dunce",
  "percent-encoding",
  "reqwest 0.12.28",
  "scraper",
