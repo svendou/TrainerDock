@@ -161,11 +161,6 @@ function ago(ms) {
   return Math.floor(diff / 86400) + " 天前";
 }
 
-function tint(id) {
-  const hue = (Number(id) * 47) % 360;
-  return `linear-gradient(135deg, hsl(${hue} 55% 38%), hsl(${(hue + 40) % 360} 50% 16%))`;
-}
-
 function saveMetadata() {
   const ids = new Set([...favorites, ...Object.keys(filesByGame).map(Number)]);
   const records = [...ids].filter((id) => metadata.has(id)).map((id) => ({
@@ -467,7 +462,7 @@ function filters(options, selected, set) {
 
 function cover(trainer, ratioClass = "") {
   const wrap = h("div", "cover-wrap " + ratioClass);
-  const art = h("div", { class: "cover-fallback", style: `background:${tint(trainer.id)}` }, labelFor(trainer).slice(0, 2));
+  const art = h("div", "cover-fallback", labelFor(trainer).slice(0, 2));
   wrap.append(art);
   if (trainer.cover) {
     const src = trainer.cover;
@@ -542,11 +537,11 @@ function quickAction(trainer) {
   if (!files.length) return button("下载", () => enqueueDownload(trainer), "primary", "download");
   if (updates.has(trainer.id)) return button("更新", () => enqueueDownload(trainer, updates.get(trainer.id).key), "warn", "up");
   const file = files[0];
-  if (files.length > 1) return button("选择版本", () => openDetails(trainer), "success");
+  if (files.length > 1) return button("选择版本", () => openDetails(trainer), "primary");
   if (!/\.exe$/i.test(file.name)) return button("解压", () => extractFile(trainer, file), "secondary", "box");
   return isRunning(file)
     ? button("停止", () => stopFile(trainer, file), "danger", "stop")
-    : button("启动", () => launchFile(trainer, file), "success", "play");
+    : button("启动", () => launchFile(trainer, file), "primary", "play");
 }
 
 /* ----------------------------------------------------------------- catalog */
@@ -771,7 +766,7 @@ function launchButton(trainer, file) {
   if (!/\.exe$/i.test(file.name)) return button("解压", () => extractFile(trainer, file), "secondary", "box");
   return isRunning(file)
     ? button("停止", () => stopFile(trainer, file), "danger", "stop")
-    : button("启动", () => launchFile(trainer, file), "success", "play");
+    : button("启动", () => launchFile(trainer, file), "primary", "play");
 }
 
 async function scanGames() {
@@ -865,7 +860,7 @@ function libraryRow(id, isUpdates) {
   const version = h("td", "muted", file?.name || "—");
   if (latest && isUpdates) version.append(h("div", null, "官网 " + latest.name));
   const controls = h("div", "row-actions");
-  if (file) controls.append(files.length === 1 ? launchButton(trainer, file) : button("选择版本", () => openDetails(trainer), "success"));
+  if (file) controls.append(files.length === 1 ? launchButton(trainer, file) : button("选择版本", () => openDetails(trainer), "primary"));
   if (!file || latest) controls.append(button(latest ? "更新" : "下载", () => enqueueDownload(trainer, latest?.key), latest ? "warn" : "primary", latest ? "up" : "download"));
   const row = h("tr", null, h("td", null, name), version, h("td", null, h("span", "tag " + statusClass, statusLabel)), h("td", null, controls));
   row.addEventListener("contextmenu", (event) => openTrainerMenu(event, trainer));
@@ -1025,8 +1020,6 @@ function downloadItem(task) {
     actions.append(button("详情", () => openDetails(trainer), "ghost"));
   }
   const thumb = h("div", "dl-thumb", labelFor(trainer).slice(0, 2));
-  thumb.style.background = tint(trainer.id);
-  thumb.style.color = "#fff";
   return h("div", "dl-item", thumb,
     h("div", "dl-main",
       h("div", "dl-title", labelFor(trainer), h("span", { class: "tag " + ({ done: "tag-green", failed: "tag-red", active: "tag-blue", queued: "tag-neutral", cancelled: "tag-neutral" }[task.status]) }, { queued: "排队", active: "下载中", done: "完成", failed: "失败", cancelled: "已取消" }[task.status])),
