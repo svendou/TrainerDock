@@ -32,6 +32,25 @@ use settings::{Options, Preferences, ProxyMode, Settings, Store};
 #[derive(Default)]
 struct Transfers(Mutex<HashMap<u64, Arc<AtomicBool>>>);
 
+#[derive(Default)]
+struct LatestVersions(Mutex<HashMap<u64, Version>>);
+
+impl LatestVersions {
+    fn remember(&self, id: u64, version: Option<&Version>) {
+        if let Ok(mut versions) = self.0.lock() {
+            if let Some(version) = version {
+                versions.insert(id, version.clone());
+            } else {
+                versions.remove(&id);
+            }
+        }
+    }
+
+    fn get(&self, id: u64) -> Option<Version> {
+        self.0.lock().ok()?.get(&id).cloned()
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Details {
@@ -56,7 +75,11 @@ async fn search(query: String, page: u32, state: State<'_, Store>) -> Result<Cat
 }
 
 #[tauri::command]
-async fn details(id: u64, state: State<'_, Store>) -> Result<Details, String> {
+async fn details(
+    id: u64,
+    state: State<'_, Store>,
+    latest: State<'_, LatestVersions>,
+) -> Result<Details, String> {
     let (client, roots) = state.snapshot()?;
     let trainer = catalog::load_trainer(&client, id).await?;
     let (mut versions, has_auto) = catalog::versions(&client, &trainer).await?;
@@ -72,6 +95,7 @@ async fn details(id: u64, state: State<'_, Store>) -> Result<Details, String> {
             }
         }
     }
+    latest.remember(id, versions.first());
     Ok(Details {
         trainer,
         versions,
@@ -415,6 +439,7 @@ struct Launched {
     backup: Option<String>,
     backup_error: Option<String>,
     elevated: bool,
+    latest_required: Option<Version>,
 }
 
 #[tauri::command]
@@ -426,6 +451,7 @@ async fn launch_trainer(
     panel_mode: Option<bool>,
     app: AppHandle,
     state: State<'_, Store>,
+    latest: State<'_, LatestVersions>,
 ) -> Result<Launched, String> {
     let file = local_file(&state, id, &key, &root_id).await?;
     if !has_ext(&file, "exe") {
@@ -433,18 +459,46 @@ async fn launch_trainer(
     }
     let config = state.settings()?;
     let panel_mode = panel_mode.unwrap_or(false);
-    if panel_mode {
-        if id != panel::TRAINER_ID || key != panel::VERSION_KEY || !panel::matches_file(&file) {
-            return Err("此文件的版本未适配，请使用原修改器。".into());
-        }
-        if config.options.run_as_admin {
-            return Err("请关闭设置中的管理员启动，或使用原修改器。".into());
-        }
-    }
     let mut launched = Launched {
         backup: None,
         backup_error: None,
-        elevated: config.options.run_as_admin,
+        elevated: system::is_elevated() || config.options.run_as_admin,
+        latest_required: None,
+    };
+    let (client, roots) = state.snapshot()?;
+    let fresh = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let trainer = catalog::load_trainer(&client, id).await?;
+        let (versions, _) = catalog::versions(&client, &trainer).await?;
+        Ok::<_, String>(versions.into_iter().next())
+    })
+    .await;
+    if let Ok(Ok(version)) = fresh {
+        latest.remember(id, version.as_ref());
+    }
+    if let Some(mut version) = latest.get(id).filter(|version| version.key != key) {
+        version.downloaded = false;
+        for root in roots {
+            if download::find_file(&root.join(id.to_string()).join(&version.key))
+                .await
+                .is_some()
+            {
+                version.downloaded = true;
+                break;
+            }
+        }
+        launched.latest_required = Some(version);
+        return Ok(launched);
+    }
+    let profile = if panel_mode {
+        let profile = panel::profile(id)
+            .filter(|profile| profile.version_key == key && profile.matches_file(&file))
+            .ok_or("这个版本还没有控制面板。")?;
+        if (profile.requires_admin || config.options.run_as_admin) && !system::is_elevated() {
+            return Err("请以管理员身份重新打开 TrainerDock，再从控制面板启动。".into());
+        }
+        Some(profile)
+    } else {
+        None
     };
     if config.options.backup_before_launch {
         if let Some(source) = config.save_directories.get(&id).cloned() {
@@ -462,10 +516,10 @@ async fn launch_trainer(
             }
         }
     }
-    if panel_mode {
+    if let Some(profile) = profile {
         let app = app.clone();
-        blocking(move || app.state::<panel::Panel>().start(&file, root_id)).await?;
-    } else if config.options.run_as_admin {
+        blocking(move || app.state::<panel::Panel>().start(&file, root_id, profile)).await?;
+    } else if config.options.run_as_admin && !system::is_elevated() {
         let target = file.clone();
         blocking(move || system::launch_elevated(&target)).await?;
     } else {
@@ -485,37 +539,47 @@ async fn launch_trainer(
 #[serde(rename_all = "camelCase")]
 struct PanelInfo {
     version_key: &'static str,
+    title: &'static str,
+    requires_admin: bool,
+    host_elevated: bool,
     shortcuts: &'static [panel::Shortcut],
     session: Option<panel::Session>,
 }
 
 #[tauri::command]
-fn trainer_panel(id: u64, state: State<'_, panel::Panel>) -> Result<Option<PanelInfo>, String> {
-    if id != panel::TRAINER_ID || !cfg!(windows) {
+async fn trainer_panel(id: u64, app: AppHandle) -> Result<Option<PanelInfo>, String> {
+    let Some(profile) = panel::profile(id).filter(|_| cfg!(windows)) else {
         return Ok(None);
-    }
-    Ok(Some(PanelInfo {
-        version_key: panel::VERSION_KEY,
-        shortcuts: &panel::SHORTCUTS,
-        session: state.session()?,
-    }))
+    };
+    blocking(move || {
+        Ok(Some(PanelInfo {
+            version_key: profile.version_key,
+            title: profile.title,
+            requires_admin: profile.requires_admin,
+            host_elevated: system::is_elevated(),
+            shortcuts: profile.shortcuts,
+            session: app.state::<panel::Panel>().session(id)?,
+        }))
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_trainer_panel_minimized(
-    minimized: bool,
-    state: State<'_, panel::Panel>,
+async fn set_trainer_panel_background(
+    id: u64,
+    background: bool,
+    app: AppHandle,
 ) -> Result<(), String> {
-    state.set_minimized(minimized)
+    blocking(move || app.state::<panel::Panel>().set_background(id, background)).await
 }
 
 #[tauri::command]
-fn trigger_trainer_panel_shortcut(
+async fn trigger_trainer_panel_shortcut(
     window: tauri::WebviewWindow,
+    id: u64,
     key: u16,
-    state: State<'_, panel::Panel>,
 ) -> Result<(), String> {
-    state.trigger(&window, key)
+    blocking(move || window.state::<panel::Panel>().trigger(&window, id, key)).await
 }
 
 /// Lowercase image names of all running processes; the UI matches them with
@@ -531,14 +595,21 @@ async fn stop_trainer(
     key: String,
     root_id: String,
     state: State<'_, Store>,
-    panel: State<'_, panel::Panel>,
+    app: AppHandle,
 ) -> Result<(), String> {
-    if id == panel::TRAINER_ID && key == panel::VERSION_KEY && panel.stop(&root_id)? {
-        return Ok(());
-    }
     let file = local_file(&state, id, &key, &root_id).await?;
-    let name = file_name(&file);
-    blocking(move || system::stop_image(&name)).await
+    if !has_ext(&file, "exe") {
+        return Err("此版本没有可停止的 EXE 修改器。".into());
+    }
+    blocking(move || {
+        if panel::profile(id).is_some_and(|profile| profile.version_key == key)
+            && app.state::<panel::Panel>().stop(id, &root_id)?
+        {
+            return Ok(());
+        }
+        system::stop_file(&file)
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -722,6 +793,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Transfers::default())
+        .manage(LatestVersions::default())
         .manage(panel::Panel::default())
         .setup(|app| {
             let legacy_data_dir = app.path().app_local_data_dir()?;
@@ -733,7 +805,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             set_window_appearance,
             trainer_panel,
-            set_trainer_panel_minimized,
+            set_trainer_panel_background,
             trigger_trainer_panel_shortcut,
             search,
             scan_games,

@@ -6,18 +6,23 @@ const $ = (id) => document.getElementById(id);
 const pages = {
   catalog: ["发现", "FLiNG 最近更新的修改器"],
   library: ["本地游戏库", "已下载的修改器与匹配到的本机游戏"],
-  updates: ["可更新", "已下载修改器的版本更新"],
   downloads: ["下载", "下载队列与已保存的文件"],
   security: ["安全与防误报", "Defender 排除项、文件完整性与误删检测"],
   settings: ["设置", "下载、网络、启动行为与界面偏好"]
 };
-const tabOrder = ["catalog", "library", "updates", "downloads", "security", "settings"];
+const tabOrder = ["catalog", "library", "downloads", "security", "settings"];
 const storageKey = "trainerdock.library.v1";
 const metadata = new Map();
 const favorites = new Set();
 const coverCache = new Map();
 const matches = new Map();
 const updates = new Map();
+const latestVersions = new Map();
+try {
+  for (const [id, version] of JSON.parse(localStorage.getItem("trainerdock.latestVersions") || "[]")) {
+    if (Number.isSafeInteger(id) && typeof version?.key === "string") latestVersions.set(id, version);
+  }
+} catch {}
 const transfers = new Map();
 const verified = new Map();
 const notices = [];
@@ -329,7 +334,7 @@ function confirmDialog(title, message, okLabel = "确定", danger = false) {
 function openHelp() {
   const rows = [
     ["聚焦搜索", "Ctrl K"], ["折叠侧边栏", "Ctrl B"], ["切换明暗主题", "Ctrl Shift L"],
-    ["切换到第 1-6 页", "Ctrl 1~6"], ["刷新目录", "F5"], ["快捷键帮助", "F1"], ["关闭抽屉/弹窗", "Esc"], ["卡片更多操作", "右键"]
+    ["切换到第 1-5 页", "Ctrl 1~5"], ["刷新目录", "F5"], ["快捷键帮助", "F1"], ["关闭抽屉/弹窗", "Esc"], ["卡片更多操作", "右键"]
   ];
   openModal({
     title: "快捷键与帮助",
@@ -349,10 +354,9 @@ function updateChrome() {
   const issues = missing.length + (defender && defender.excluded === false ? 1 : 0);
   $("badge-catalog").textContent = catalog.trainers.length || "";
   $("badge-matched").textContent = new Set([...matches.keys(), ...Object.keys(filesByGame).map(Number)]).size || "";
-  $("badge-updates").textContent = updates.size || "";
   $("badge-downloads").textContent = active + queued || "";
   $("badge-security").textContent = issues || "";
-  $("status-library").textContent = "已下载 " + owned + " · 可更新 " + updates.size;
+  $("status-library").textContent = "已下载 " + owned;
   $("status-running").textContent = running.size ? "● 运行中 " + running.size : "运行中 0";
   $("status-running").style.color = running.size ? "var(--green)" : "";
   $("status-downloads").textContent = active || queued ? "下载中 " + active + (queued ? " · 排队 " + queued : "") : "下载空闲";
@@ -395,7 +399,6 @@ function switchView(next) {
   $("main-content").scrollTop = 0;
   render();
   if (next === "library" && !scanAttempted) void scanGames();
-  if (next === "updates" && !checking && !updates.size) void checkUpdates();
   if (next === "security") void refreshSecurity();
 }
 
@@ -410,7 +413,6 @@ function render() {
   $("main-content").replaceChildren({
     catalog: renderCatalog,
     library: renderLibrary,
-    updates: renderLibrary,
     downloads: renderDownloads,
     security: renderSecurity,
     settings: renderSettings
@@ -488,6 +490,30 @@ function isRunning(file) {
   return running.has(file.name.toLowerCase());
 }
 
+function markLatest(id, version) {
+  if (version) latestVersions.set(id, version);
+  else latestVersions.delete(id);
+  syncUpdate(id);
+  try { localStorage.setItem("trainerdock.latestVersions", JSON.stringify([...latestVersions])); } catch {}
+}
+
+function syncUpdate(id) {
+  const latest = latestVersions.get(id);
+  const files = localFiles(id);
+  if (latest && files.length && !files.some((file) => file.key === latest.key)) updates.set(id, latest);
+  else updates.delete(id);
+}
+
+function preferredFile(id) {
+  const files = localFiles(id);
+  return files.find(isRunning) || files.find((file) => file.key === latestVersions.get(id)?.key) || files[0];
+}
+
+function oldVersion(id, file) {
+  const latest = latestVersions.get(id);
+  return Boolean(latest && latest.key !== file.key);
+}
+
 function trainerRunning(id) {
   return localFiles(id).some(isRunning);
 }
@@ -508,20 +534,20 @@ function openTrainerMenu(event, trainer) {
     "-"
   ];
   if (files.length) {
-    const file = files[0];
-    if (/\.exe$/i.test(file.name)) {
-      items.push(isRunning(file)
-        ? { label: "停止修改器", action: () => stopFile(trainer, file) }
-        : { label: "启动修改器", action: () => launchFile(trainer, file) });
+    const file = preferredFile(trainer.id);
+    const latest = updates.get(trainer.id);
+    if (isRunning(file)) items.push({ label: "停止修改器", action: () => stopFile(trainer, file) });
+    else if (latest) items.push({ label: "更新", action: () => enqueueDownload(trainer, latest.key) });
+    else if (/\.exe$/i.test(file.name) && !oldVersion(trainer.id, file)) {
+      items.push({ label: "启动修改器", action: () => launchFile(trainer, file) });
     }
     items.push({ label: "打开文件位置", action: () => invoke("show_local_file", fileArgs(trainer.id, file)) });
-    if (updates.has(trainer.id)) items.push({ label: "更新到最新版", action: () => enqueueDownload(trainer, updates.get(trainer.id).key) });
   } else {
     items.push({ label: "下载修改器", action: () => enqueueDownload(trainer) });
   }
   items.push({ label: "打开官网原帖", action: () => invoke("open_source", { id: trainer.id }) });
   if (files.length) {
-    items.push("-", { label: "删除本地文件", danger: true, action: () => removeFile(trainer, files[0]) });
+    items.push("-", { label: "删除本地文件", danger: true, action: () => removeFile(trainer, preferredFile(trainer.id)) });
   }
   openMenu(event, items);
 }
@@ -535,13 +561,7 @@ function quickAction(trainer) {
     return node;
   }
   if (!files.length) return button("下载", () => enqueueDownload(trainer), "primary", "download");
-  if (updates.has(trainer.id)) return button("更新", () => enqueueDownload(trainer, updates.get(trainer.id).key), "warn", "up");
-  const file = files[0];
-  if (files.length > 1) return button("选择版本", () => openDetails(trainer), "primary");
-  if (!/\.exe$/i.test(file.name)) return button("解压", () => extractFile(trainer, file), "secondary", "box");
-  return isRunning(file)
-    ? button("停止", () => stopFile(trainer, file), "danger", "stop")
-    : button("启动", () => launchFile(trainer, file), "primary", "play");
+  return launchButton(trainer, preferredFile(trainer.id));
 }
 
 /* ----------------------------------------------------------------- catalog */
@@ -620,26 +640,22 @@ function trainerRow(trainer) {
 
 function renderCatalog() {
   const section = el("section");
-  const seg = h("div", "seg");
+  const seg = h("div", { class: "seg", role: "group", "aria-label": "目录视图" });
   for (const [mode, label, ico] of [["cards", "卡片", "grid"], ["list", "列表", "list"]]) {
-    const node = h("button", { class: mode === viewMode ? "active" : "", type: "button" }, icon(ico, 13), label);
+    const node = h("button", { class: mode === viewMode ? "active" : "", type: "button", "aria-pressed": String(mode === viewMode) }, icon(ico, 13), label);
     node.addEventListener("click", () => {
       viewMode = mode;
       try { localStorage.setItem("trainerdock.viewMode", mode); } catch {}
       render();
+      document.querySelector(".catalog-toolbar .seg .active")?.focus();
     });
     seg.append(node);
   }
-  const hero = heading("FLiNG 修改器目录", "来自 flingtrainer.com 的最近更新，下载后可在本地游戏库启动与管理。", seg);
-  const kpis = h("div", "hero-kpis",
-    [["本页修改器", catalog.trainers.length], ["已下载", Object.keys(filesByGame).length], ["可更新", updates.size], ["收藏", favorites.size]]
-      .map(([label, value]) => h("div", "hero-kpi", h("strong", null, String(value)), label)));
-  hero.firstElementChild.append(kpis);
-  section.append(hero);
-  section.append(filters([["all", "全部"], ["favorites", "收藏", favorites.size], ["owned", "已下载", Object.keys(filesByGame).length]], catalogFilter, (key) => {
+  const tabs = filters([["all", "全部"], ["favorites", "收藏", favorites.size], ["owned", "已下载", Object.keys(filesByGame).length]], catalogFilter, (key) => {
     catalogFilter = key;
     render();
-  }));
+  });
+  section.append(h("div", "catalog-toolbar", tabs, seg));
   if (catalogFilter === "all" && catalog.loading) {
     section.append(h("div", "cards-grid", Array.from({ length: 6 }, () => h("div", "skeleton"))));
     return section;
@@ -696,7 +712,7 @@ async function refreshLibrary() {
     localError = String(error);
     return;
   }
-  for (const id of updates.keys()) if (!filesByGame[id]) updates.delete(id);
+  for (const id of latestVersions.keys()) syncUpdate(id);
   for (const id of Object.keys(filesByGame).map(Number)) {
     if (!metadata.has(id)) {
       // A previous install can still be managed offline from its actual filename.
@@ -729,12 +745,32 @@ function fileArgs(id, file) {
   return { id, key: file.key, rootId: file.rootId };
 }
 
-async function launchFile(trainer, file, withGame, panelMode = false) {
+async function launchFile(trainer, file, withGame, panelMode) {
+  if (oldVersion(trainer.id, file)) {
+    notify("请使用最新版修改器。", "warn");
+    return;
+  }
+  if (panelMode === undefined) {
+    const panel = await invoke("trainer_panel", { id: trainer.id });
+    panelMode = panel?.versionKey === file.key;
+    if (panelMode) {
+      void openDetails(trainer, null, "panel");
+      if (panel.session || ((panel.requiresAdmin || prefs?.options?.runAsAdmin) && !panel.hostElevated)) return;
+    }
+  }
   if (withGame === undefined) withGame = Boolean(prefs?.gameLinks?.[trainer.id]) && selection?.withGame !== false;
   const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), withGame, panelMode });
+  if (result.latestRequired) {
+    markLatest(trainer.id, result.latestRequired);
+    render();
+    renderDetails();
+    notify(result.latestRequired.downloaded ? "请从最新版文件启动。" : "已发现新版，请先更新。", "warn");
+    return;
+  }
   notify("已启动 " + labelFor(trainer) + (result.elevated ? "（管理员）" : ""), "success");
   if (result.backup) notify("已自动备份存档。", "info");
   if (result.backupError) notify("存档备份失败：" + result.backupError, "warn");
+  if (panelMode && selection?.trainer.id === trainer.id) await refreshTrainerPanel(selection);
   setTimeout(pollRunning, 1500);
 }
 
@@ -742,6 +778,7 @@ async function stopFile(trainer, file) {
   await invoke("stop_trainer", fileArgs(trainer.id, file));
   notify("已停止 " + labelFor(trainer), "info");
   await pollRunning();
+  if (selection?.trainer.id === trainer.id) renderDetails();
 }
 
 async function extractFile(trainer, file) {
@@ -753,20 +790,27 @@ async function extractFile(trainer, file) {
 }
 
 async function removeFile(trainer, file) {
+  if (isRunning(file)) {
+    notify("请先停止修改器，再删除本地文件。", "warn");
+    return;
+  }
   if (!(await confirmDialog("删除本地文件", "将删除 " + labelFor(trainer) + " 的这个版本（包含解压出的文件）。", "删除", true))) return;
   await invoke("remove_local_file", fileArgs(trainer.id, file));
   await refreshLibrary();
-  updates.delete(trainer.id);
   saveMetadata();
   render();
   if (selection?.trainer.id === trainer.id) await loadDetails(selection);
 }
 
 function launchButton(trainer, file) {
+  if (isRunning(file)) return button("停止", () => stopFile(trainer, file), "danger", "stop");
+  const latest = updates.get(trainer.id);
+  if (latest) return button("更新", () => enqueueDownload(trainer, latest.key), "primary", "up");
+  if (oldVersion(trainer.id, file)) {
+    return h("span", "tag tag-neutral", "旧版本");
+  }
   if (!/\.exe$/i.test(file.name)) return button("解压", () => extractFile(trainer, file), "secondary", "box");
-  return isRunning(file)
-    ? button("停止", () => stopFile(trainer, file), "danger", "stop")
-    : button("启动", () => launchFile(trainer, file), "primary", "play");
+  return button("启动", () => launchFile(trainer, file), "primary", "play");
 }
 
 async function scanGames() {
@@ -822,9 +866,7 @@ async function checkUpdates(quiet = false) {
         try {
           const data = await invoke("details", { id });
           metadata.set(id, data.trainer);
-          const latest = data.versions[0];
-          if (latest && !latest.downloaded) updates.set(id, latest);
-          else updates.delete(id);
+          markLatest(id, data.versions[0]);
         } catch {
           failed++;
         }
@@ -839,7 +881,7 @@ async function checkUpdates(quiet = false) {
       }
     }
     if (failed && !quiet) notify(failed + " 款修改器暂时无法检查更新。", "error");
-    else if (!quiet) notify(updates.size ? "发现 " + updates.size + " 个可更新的修改器。" : "已是最新版本。", "success");
+    else if (!quiet) notify(updates.size ? "发现 " + updates.size + " 款修改器有新版。" : "已是最新版本。", "success");
   })();
   render();
   await checking;
@@ -847,21 +889,24 @@ async function checkUpdates(quiet = false) {
   render();
 }
 
-function libraryRow(id, isUpdates) {
+function libraryRow(id) {
   const trainer = metadata.get(id);
   if (!trainer) return null;
-  const files = localFiles(id);
-  const file = files[0];
+  const file = preferredFile(id);
   const game = matches.get(id);
   const latest = updates.get(id);
   const [statusLabel, statusClass] = statusOf(id);
   const name = h("div", null, h("button", { class: "game-name", type: "button", onclick: (event) => { event.stopPropagation(); openDetails(trainer); } }, labelFor(trainer)));
   if (game) name.append(h("div", "muted", game.platform + (game.version ? " · " + game.version : "")));
   const version = h("td", "muted", file?.name || "—");
-  if (latest && isUpdates) version.append(h("div", null, "官网 " + latest.name));
+  if (latest) version.append(h("div", null, "新版 " + latest.name));
   const controls = h("div", "row-actions");
-  if (file) controls.append(files.length === 1 ? launchButton(trainer, file) : button("选择版本", () => openDetails(trainer), "primary"));
-  if (!file || latest) controls.append(button(latest ? "更新" : "下载", () => enqueueDownload(trainer, latest?.key), latest ? "warn" : "primary", latest ? "up" : "download"));
+  if (file) {
+    const remove = button("删除", () => removeFile(trainer, file), "ghost", "trash");
+    remove.disabled = isRunning(file);
+    remove.title = remove.disabled ? "请先停止修改器" : "删除此版本的本地文件";
+    controls.append(launchButton(trainer, file), remove);
+  } else controls.append(button("下载", () => enqueueDownload(trainer), "primary", "download"));
   const row = h("tr", null, h("td", null, name), version, h("td", null, h("span", "tag " + statusClass, statusLabel)), h("td", null, controls));
   row.addEventListener("contextmenu", (event) => openTrainerMenu(event, trainer));
   return row;
@@ -869,48 +914,30 @@ function libraryRow(id, isUpdates) {
 
 function renderLibrary() {
   const section = el("section");
-  const isUpdates = view === "updates";
-  const action = button(isUpdates ? "检查更新" : "扫描本机游戏", () => (isUpdates ? checkUpdates() : scanGames()), "primary", isUpdates ? "refresh" : "search");
-  action.disabled = Boolean(isUpdates ? checking : scanning);
-  const actions = [action];
-  if (isUpdates && updates.size) {
-    actions.unshift(button("全部更新 (" + updates.size + ")", () => {
-      for (const [id, latest] of updates) {
-        const trainer = metadata.get(id);
-        if (trainer) enqueueDownload(trainer, latest.key, true);
-      }
-      notify("已加入下载队列。", "success");
-      switchView("downloads");
-    }, "warn", "up"));
-  }
-  if (!isUpdates) actions.unshift(button("打开下载目录", () => invoke("open_downloads"), "ghost", "folder"));
-  section.append(heading(pages[view][0], isUpdates
-    ? checking ? "正在比对官网版本…" : "已下载修改器的版本更新"
-    : scanSummary || pages.library[1], ...actions));
-  if (!isUpdates) {
-    const owned = Object.keys(filesByGame).length;
-    const matched = new Set([...matches.keys()]).size;
-    section.append(h("div", "stats-grid",
-      statCard("game", "accent", "本机游戏", localGames.length, scanAttempted ? "平台扫描结果" : "尚未扫描"),
-      statCard("link", "purple", "匹配到修改器", matched, "来自 FLiNG 目录"),
-      statCard("box", "green", "已下载", owned, "本地可用"),
-      statCard("up", "amber", "待下载", [...matches.keys()].filter((id) => !filesByGame[id]).length, "已匹配但未下载")));
-    section.append(filters([["all", "全部"], ["owned", "已下载"], ["missing", "待下载"]], libraryFilter, (key) => {
-      libraryFilter = key;
-      render();
-    }));
-  }
+  const scan = button("扫描本机游戏", scanGames, "primary", "search");
+  scan.disabled = Boolean(scanning);
+  const check = button("检查更新", () => checkUpdates(), "secondary", "refresh");
+  check.disabled = Boolean(checking) || !Object.keys(filesByGame).length;
+  section.append(heading(pages.library[0], scanSummary || pages.library[1],
+    button("打开下载目录", () => invoke("open_downloads"), "ghost", "folder"), check, scan));
+  section.append(h("div", "stats-grid",
+    statCard("game", "accent", "本机游戏", localGames.length, scanAttempted ? "平台扫描结果" : "尚未扫描"),
+    statCard("link", "purple", "匹配到修改器", matches.size, "来自 FLiNG 目录"),
+    statCard("box", "green", "已下载", Object.keys(filesByGame).length, "本地可用"),
+    statCard("up", "amber", "待下载", [...matches.keys()].filter((id) => !filesByGame[id]).length, "已匹配但未下载")));
+  section.append(filters([["all", "全部"], ["owned", "已下载"], ["missing", "待下载"]], libraryFilter, (key) => {
+    libraryFilter = key;
+    render();
+  }));
   if (localError) section.append(empty(localError, button("重试", async () => { await refreshLibrary(); render(); }, "primary")));
-  const ids = isUpdates ? [...updates.keys()] : [...new Set([...Object.keys(filesByGame).map(Number), ...matches.keys()])];
-  const visible = ids.filter((id) => isUpdates || libraryFilter === "all" || Boolean(filesByGame[id]) === (libraryFilter === "owned"));
+  const ids = [...new Set([...Object.keys(filesByGame).map(Number), ...matches.keys()])];
+  const visible = ids.filter((id) => libraryFilter === "all" || Boolean(filesByGame[id]) === (libraryFilter === "owned"));
   if (!visible.length) {
-    section.append(empty(isUpdates
-      ? checking ? "正在检查…" : "当前没有可更新的修改器"
-      : scanning ? "正在匹配本机游戏…" : "这里会显示已下载的修改器和匹配到的本机游戏",
-    !isUpdates && !scanning ? button("扫描本机游戏", scanGames, "primary", "search") : null));
+    section.append(empty(scanning ? "正在匹配本机游戏…" : "这里会显示已下载的修改器和匹配到的本机游戏",
+      scanning ? null : button("扫描本机游戏", scanGames, "primary", "search")));
     return section;
   }
-  const rows = visible.map((id) => libraryRow(id, isUpdates)).filter(Boolean);
+  const rows = visible.map(libraryRow).filter(Boolean);
   section.append(h("div", "panel-box", h("table", "data-table",
     h("thead", null, h("tr", null, ["游戏", "本机版本 / 文件", "状态", "操作"].map((label) => h("th", null, label)))),
     h("tbody", null, rows))));
@@ -970,7 +997,6 @@ async function runDownload(task) {
     task.finished = Date.now();
     task.extracted = result.extracted;
     await refreshLibrary();
-    if (key === null || updates.get(trainer.id)?.key === key) updates.delete(trainer.id);
     dropNotice("update:" + trainer.id);
     saveMetadata();
     addNotice("done:" + trainer.id + task.finished, "done", labelFor(trainer) + " 下载完成", result.extracted ? "已自动解压" : result.name, () => openDetails(trainer));
@@ -1015,7 +1041,7 @@ function downloadItem(task) {
   if (task.status === "active" || task.status === "queued") actions.append(button("取消", () => cancelTask(task), "danger", "x"));
   if (task.status === "failed" || task.status === "cancelled") actions.append(button("重试", () => { transfers.delete(trainer.id); enqueueDownload(trainer, task.key); }, "primary", "refresh"));
   if (task.status === "done") {
-    const file = localFiles(trainer.id)[0];
+    const file = preferredFile(trainer.id);
     if (file) actions.append(launchButton(trainer, file));
     actions.append(button("详情", () => openDetails(trainer), "ghost"));
   }
@@ -1134,7 +1160,7 @@ function renderSecurity() {
       step("3", "先把下载目录加入排除项，再回到这里点击「重新下载」。"))),
     h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "修改器没反应怎么办")), h("div", "step-list",
       step("!", "在设置里开启「以管理员身份启动」，并确认键盘 NumLock 已开启。"),
-      step("!", "游戏更新后修改器可能失效，请到「可更新」查看是否有新版本。"),
+      step("!", "游戏更新后修改器可能失效，请到「本地游戏库」检查更新。"),
       step("!", "带 EAC / BattlEye 的联机游戏请勿使用修改器，可能导致封号。")))));
   return section;
 }
@@ -1239,9 +1265,9 @@ function setTheme(light) {
 
 /* ----------------------------------------------------------------- details */
 
-async function openDetails(trainer, trigger) {
+async function openDetails(trainer, trigger, tab = "files") {
   closeMenu();
-  selection = { trainer, data: null, tab: "files", backups: null, withGame: true };
+  selection = { trainer, data: null, tab, backups: null, withGame: true };
   drawerTrigger = trigger || document.activeElement;
   $("drawer-backdrop").classList.add("open");
   renderDetails();
@@ -1256,8 +1282,7 @@ async function loadDetails(current) {
     if (selection !== current) return;
     current.data = data;
     current.trainer = data.trainer;
-    if (data.hasDownloads && data.versions[0] && !data.versions[0].downloaded) updates.set(data.trainer.id, data.versions[0]);
-    if (data.versions[0]?.downloaded) updates.delete(data.trainer.id);
+    markLatest(data.trainer.id, data.versions[0]);
     saveMetadata();
     render();
   } catch (error) {
@@ -1301,7 +1326,7 @@ async function refreshTrainerPanel(current) {
   const previous = current.panel?.session;
   const next = panel?.session;
   if (current.panel && panel && previous?.ready === next?.ready &&
-      previous?.minimized === next?.minimized && previous?.rootId === next?.rootId) return;
+      previous?.background === next?.background && previous?.rootId === next?.rootId) return;
   if (panel === current.panel) return;
   const hadPanel = Boolean(current.panel);
   current.panel = panel;
@@ -1310,15 +1335,17 @@ async function refreshTrainerPanel(current) {
 
 function trainerPanelTab(current) {
   const { trainer, panel } = current;
-  const { session, shortcuts, versionKey } = panel;
+  const { session, shortcuts, versionKey, title, requiresAdmin, hostElevated } = panel;
   const files = localFiles(trainer.id);
   const matching = files.filter((file) => file.key === versionKey);
   const executable = matching.find((file) => /\.exe$/i.test(file.name));
   const archive = matching.find((file) => /\.zip$/i.test(file.name));
   const version = current.data?.versions.find((entry) => entry.key === versionKey);
-  const admin = prefs?.options?.runAsAdmin;
+  const adminRequired = (requiresAdmin || prefs?.options?.runAsAdmin) && !hostElevated;
+  const latest = latestVersions.get(trainer.id);
+  const outdated = latest && latest.key !== versionKey;
   const independent = !session && executable && isRunning(executable);
-  const status = session ? (!session.ready ? "等待修改器窗口…" : session.minimized ? "修改器在后台运行" : "原窗口已打开")
+  const status = session ? (!session.ready ? "等待修改器窗口…" : session.background ? "修改器在后台运行" : "原窗口已打开")
     : independent ? "原窗口正在运行"
       : executable ? "可从面板启动" : archive ? "待解压" : "待下载";
   const controls = h("div", "trainer-panel-actions");
@@ -1331,19 +1358,23 @@ function trainerPanelTab(current) {
     }
   };
   if (session) {
-    const show = button(session.minimized ? "显示原窗口" : "最小化原窗口", () => update(
-      () => invoke("set_trainer_panel_minimized", { minimized: !session.minimized }), show), "secondary");
+    const show = button(session.background ? "显示原窗口" : "转入后台", () => update(
+      () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }), show), "secondary");
     const stop = button("关闭修改器", () => update(async () => {
       await invoke("stop_trainer", { id: trainer.id, key: versionKey, rootId: session.rootId });
     }, stop), "ghost", "stop");
-    show.disabled = stop.disabled = !session.ready;
+    show.disabled = !session.ready;
     controls.append(show, stop);
   } else if (independent) {
-    controls.append(button("返回文件与启动", () => setDrawerTab("files"), "secondary"));
+    controls.append(button("停止", () => stopFile(trainer, executable), "danger", "stop"));
+  } else if (outdated) {
+    controls.append(updates.has(trainer.id)
+      ? button("更新", () => enqueueDownload(trainer, latest.key), "primary", "up")
+      : button("查看最新版", () => setDrawerTab("files"), "secondary"));
   } else if (executable) {
     const start = button("在后台启动", () => update(() => launchFile(trainer, executable, undefined, true), start), "primary", "play");
-    start.disabled = Boolean(admin);
-    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable), admin ? "primary" : "secondary"));
+    start.disabled = Boolean(adminRequired);
+    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable, undefined, false), adminRequired ? "primary" : "secondary"));
   } else if (archive) {
     const extract = button("解压", () => update(() => extractFile(trainer, archive), extract), "primary", "box");
     controls.append(extract);
@@ -1357,24 +1388,25 @@ function trainerPanelTab(current) {
     const trigger = button("触发", async () => {
       trigger.disabled = true;
       try {
-        await invoke("trigger_trainer_panel_shortcut", { key });
+        await invoke("trigger_trainer_panel_shortcut", { id: trainer.id, key });
         feedback.textContent = "已发送 Num " + key + "。";
       } catch (error) {
         feedback.textContent = String(error);
       } finally {
-        trigger.disabled = !session?.minimized;
+        trigger.disabled = !session?.background;
       }
     }, "secondary");
-    trigger.disabled = !session?.minimized;
+    trigger.disabled = !session?.background;
     trigger.setAttribute("aria-label", "触发" + label);
     return h("li", "trainer-shortcut", h("span", null, label), h("kbd", "kbd", "Num " + key), trigger);
   });
-  const guidance = independent ? "关闭原窗口后即可从此处启动。"
-    : admin && !session ? "在设置里关闭管理员启动，或使用原窗口。"
-      : "打开 Num Lock 后可在这里触发快捷键。功能状态与数值请在原窗口查看。";
+  const guidance = independent ? "停止原窗口后即可在后台启动。"
+    : outdated && !session ? "最新版需要单独适配控制面板。"
+      : adminRequired && !session ? "在 Windows 中右键 TrainerDock，选择「以管理员身份运行」，即可使用后台控制。"
+        : "打开 Num Lock 后可在这里触发快捷键。功能状态与数值请在原窗口查看。";
   return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
     h("div", "trainer-panel-header",
-      h("div", null, h("h3", null, "The Ascent · v1.0–v20261119"), h("p", { class: "muted", role: "status" }, status)),
+      h("div", null, h("h3", null, title), h("p", { class: "muted", role: "status" }, status)),
       controls),
     h("p", "trainer-panel-guidance muted", guidance),
     h("ul", "trainer-shortcuts", rows),
@@ -1577,7 +1609,7 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     setTheme(!document.body.classList.contains("theme-light"));
   }
-  if (event.ctrlKey && /^[1-6]$/.test(event.key)) {
+  if (event.ctrlKey && /^[1-5]$/.test(event.key)) {
     event.preventDefault();
     switchView(tabOrder[Number(event.key) - 1]);
   }

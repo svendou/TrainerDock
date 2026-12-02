@@ -100,13 +100,23 @@ mod imp {
     }
 
     /// Runs `inner` in an elevated PowerShell (UAC prompt) and waits for it.
-    fn elevated(inner: &str) -> Result<(), String> {
+    fn elevated_exit_code(inner: &str) -> Result<Option<i32>, String> {
         let script = format!(
-            "try {{ $p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}'; exit $p.ExitCode }} catch {{ exit 1223 }}",
+            "try {{ $p = Start-Process -FilePath (Join-Path $PSHOME powershell.exe) -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{}' -ErrorAction Stop; exit $p.ExitCode }} catch {{ if ($_.Exception.NativeErrorCode -eq 1223) {{ exit 1223 }}; exit 1 }}",
             encode_script(inner)
         );
-        let output = powershell(&script).map_err(|_| "无法启动 PowerShell。")?;
-        match output.status.code() {
+        Ok(powershell(&script)
+            .map_err(|_| "无法启动 PowerShell。")?
+            .status
+            .code())
+    }
+
+    pub fn is_elevated() -> bool {
+        unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+    }
+
+    fn elevated(inner: &str) -> Result<(), String> {
+        match elevated_exit_code(inner)? {
             Some(0) => Ok(()),
             Some(1223) => Err("已取消管理员授权。".into()),
             _ => {
@@ -187,16 +197,42 @@ mod imp {
         images
     }
 
-    pub fn stop_image(name: &str) -> Result<(), String> {
-        let output = Command::new("taskkill.exe")
-            .args(["/F", "/IM", name])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|_| "无法结束修改器进程。")?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err("无法结束修改器。若修改器以管理员身份运行，请在修改器窗口中关闭它。".into())
+    pub fn stop_file(file: &Path) -> Result<(), String> {
+        let file = dunce::simplified(file);
+        let script = format!(
+            r#"$target = {path}
+               $retry = $false
+               foreach ($p in [Diagnostics.Process]::GetProcessesByName([IO.Path]::GetFileNameWithoutExtension($target))) {{
+                   try {{
+                       $path = $p.Path
+                       if (!$path) {{ $retry = $retry -or !$p.HasExited; continue }}
+                       if ($path -ne $target) {{ continue }}
+                       $handle = $p.Handle
+                       if (!$p.HasExited) {{
+                           if (!$p.CloseMainWindow() -or !$p.WaitForExit(1200)) {{ $p.Kill() }}
+                           if (!$p.WaitForExit(2000)) {{ $retry = $true }}
+                       }}
+                   }} catch {{
+                       if (!$p.HasExited) {{ $retry = $true }}
+                   }} finally {{
+                       $p.Dispose()
+                   }}
+               }}
+               if ($retry) {{ exit 5 }}
+               exit 0"#,
+            path = ps_quote(&file.to_string_lossy()),
+        );
+        let mut code = powershell(&script)
+            .map_err(|_| "无法启动 Windows 进程管理。")?
+            .status
+            .code();
+        if code == Some(5) && !is_elevated() {
+            code = elevated_exit_code(&script)?;
+        }
+        match code {
+            Some(0) => Ok(()),
+            Some(1223) => Err("已取消管理员授权，修改器仍在运行。".into()),
+            _ => Err("Windows 无法关闭此修改器，请在原窗口中关闭。".into()),
         }
     }
 }
@@ -229,7 +265,11 @@ mod imp {
         Vec::new()
     }
 
-    pub fn stop_image(_: &str) -> Result<(), String> {
+    pub fn is_elevated() -> bool {
+        false
+    }
+
+    pub fn stop_file(_: &Path) -> Result<(), String> {
         Err("结束进程仅适用于 Windows。".into())
     }
 }
@@ -239,6 +279,39 @@ pub use imp::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn stops_only_the_requested_executable_path() {
+        use std::{os::windows::process::CommandExt, process::Command};
+
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let name = format!("TrainerDockStopTest{}.exe", std::process::id());
+        let requested = first.path().join(&name);
+        let other = second.path().join(&name);
+        let ping = Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/ping.exe");
+        std::fs::copy(&ping, &requested).unwrap();
+        std::fs::copy(&ping, &other).unwrap();
+        let start = |path: &Path| {
+            Command::new(path)
+                .args(["-t", "127.0.0.1"])
+                .creation_flags(0x0800_0000)
+                .spawn()
+                .unwrap()
+        };
+        let mut requested_process = start(&requested);
+        let mut other_process = start(&other);
+        let result = stop_file(&requested);
+        let stopped = requested_process.try_wait().unwrap().is_some();
+        let other_running = other_process.try_wait().unwrap().is_none();
+        let _ = requested_process.kill();
+        let _ = other_process.kill();
+        let _ = requested_process.wait();
+        let _ = other_process.wait();
+        assert_eq!(result, Ok(()));
+        assert!(stopped && other_running);
+    }
 
     #[test]
     fn quotes_and_matches_exclusions() {

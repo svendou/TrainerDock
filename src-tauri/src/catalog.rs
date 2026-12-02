@@ -69,7 +69,7 @@ pub struct CatalogPage {
     has_next: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Version {
     pub key: String,
     pub name: String,

@@ -223,9 +223,6 @@ body.theme-light .btn-success { color: #fff; }
   background: var(--bg-panel);
 }
 .hero-title { font-size: 17px; }
-.hero-kpis { display: flex; gap: 18px; margin-top: 10px; flex-wrap: wrap; }
-.hero-kpi { font-size: 11.5px; color: var(--text-muted); }
-.hero-kpi strong { display: block; font-size: 17px; color: var(--text-primary); font-weight: 800; }
 
 /* ---------- Filters ---------- */
 .filter-pill { border-radius: 8px; padding: 5px 11px; background: var(--bg-panel); }
@@ -756,6 +753,16 @@ table.data-table tr { transition: background .12s; }
     padding-left: 6px;
   }
 }
+
+.catalog-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+}
+.catalog-toolbar > * { margin: 0; }
+.catalog-toolbar > .seg { margin-inline-start: auto; }
 
 /* Trainer control panel */
 .drawer-with-panel .drawer-hero .cover-wrap { max-height: clamp(64px, 15vh, 135px); }
