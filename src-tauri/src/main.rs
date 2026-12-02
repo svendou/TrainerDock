@@ -458,7 +458,7 @@ async fn launch_trainer(
         return Err("此版本是压缩包。请先解压后再启动。".into());
     }
     let config = state.settings()?;
-    let panel_mode = panel_mode.unwrap_or(false);
+    let panel_mode = panel_mode.unwrap_or(true);
     let mut launched = Launched {
         backup: None,
         backup_error: None,
@@ -489,17 +489,14 @@ async fn launch_trainer(
         launched.latest_required = Some(version);
         return Ok(launched);
     }
-    let profile = if panel_mode {
-        let profile = panel::profile(id)
-            .filter(|profile| profile.version_key == key && profile.matches_file(&file))
-            .ok_or("这个版本还没有控制面板。")?;
-        if (profile.requires_admin || config.options.run_as_admin) && !system::is_elevated() {
-            return Err("请以管理员身份重新打开 TrainerDock，再从控制面板启动。".into());
-        }
-        Some(profile)
-    } else {
-        None
-    };
+    let profile = panel::profile(id)
+        .filter(|profile| profile.version_key == key && profile.matches_file(&file));
+    if panel_mode
+        && (profile.is_some_and(|profile| profile.requires_admin) || config.options.run_as_admin)
+        && !system::is_elevated()
+    {
+        return Err("请以管理员身份重新打开 TrainerDock，再从控制面板启动。".into());
+    }
     if config.options.backup_before_launch {
         if let Some(source) = config.save_directories.get(&id).cloned() {
             let data_dir = state.backup_data_dir().to_path_buf();
@@ -516,9 +513,14 @@ async fn launch_trainer(
             }
         }
     }
-    if let Some(profile) = profile {
+    if panel_mode {
         let app = app.clone();
-        blocking(move || app.state::<panel::Panel>().start(&file, root_id, profile)).await?;
+        let shortcuts = profile.map_or(&[][..], |profile| profile.shortcuts);
+        blocking(move || {
+            app.state::<panel::Panel>()
+                .start(&file, root_id, id, key, shortcuts)
+        })
+        .await?;
     } else if config.options.run_as_admin && !system::is_elevated() {
         let target = file.clone();
         blocking(move || system::launch_elevated(&target)).await?;
@@ -538,8 +540,8 @@ async fn launch_trainer(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PanelInfo {
-    version_key: &'static str,
-    title: &'static str,
+    version_key: Option<&'static str>,
+    title: Option<&'static str>,
     requires_admin: bool,
     host_elevated: bool,
     shortcuts: &'static [panel::Shortcut],
@@ -548,16 +550,17 @@ struct PanelInfo {
 
 #[tauri::command]
 async fn trainer_panel(id: u64, app: AppHandle) -> Result<Option<PanelInfo>, String> {
-    let Some(profile) = panel::profile(id).filter(|_| cfg!(windows)) else {
+    if !cfg!(windows) {
         return Ok(None);
-    };
+    }
+    let profile = panel::profile(id);
     blocking(move || {
         Ok(Some(PanelInfo {
-            version_key: profile.version_key,
-            title: profile.title,
-            requires_admin: profile.requires_admin,
+            version_key: profile.map(|profile| profile.version_key),
+            title: profile.map(|profile| profile.title),
+            requires_admin: profile.is_some_and(|profile| profile.requires_admin),
             host_elevated: system::is_elevated(),
-            shortcuts: profile.shortcuts,
+            shortcuts: profile.map_or(&[][..], |profile| profile.shortcuts),
             session: app.state::<panel::Panel>().session(id)?,
         }))
     })
@@ -602,9 +605,7 @@ async fn stop_trainer(
         return Err("此版本没有可停止的 EXE 修改器。".into());
     }
     blocking(move || {
-        if panel::profile(id).is_some_and(|profile| profile.version_key == key)
-            && app.state::<panel::Panel>().stop(id, &root_id)?
-        {
+        if app.state::<panel::Panel>().stop(id, &root_id, &key)? {
             return Ok(());
         }
         system::stop_file(&file)
@@ -842,6 +843,11 @@ fn main() {
             link_game,
             launch_game
         ])
-        .run(tauri::generate_context!())
-        .expect("start TrainerDock");
+        .build(tauri::generate_context!())
+        .expect("start TrainerDock")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<panel::Panel>().restore_on_exit();
+            }
+        });
 }

@@ -627,10 +627,19 @@ function trainerCard(trainer) {
 
 function trainerRow(trainer) {
   const [statusLabel, statusClass] = statusOf(trainer.id);
-  const name = h("div", null, h("div", { style: "font-weight:700" }, labelFor(trainer)), h("div", { class: "muted", style: "font-size:11.5px" }, trainer.title));
-  const row = h("tr", { style: "cursor:pointer" },
-    h("td", null, name),
-    h("td", "muted", [trainer.gameVersion, trainer.updated].filter(Boolean).join(" · ") || "—"),
+  const label = labelFor(trainer);
+  const name = h("button", { class: "game-name", type: "button" }, label);
+  name.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openDetails(trainer, name);
+  });
+  const thumbnail = cover(trainer, "list-cover");
+  thumbnail.setAttribute("aria-hidden", "true");
+  const row = h("tr", null,
+    h("td", null, h("div", "row-game", thumbnail, h("div", "list-game-name", name,
+      label !== trainer.title ? h("div", "list-secondary", trainer.title) : null))),
+    h("td", null, h("div", "list-version", trainer.gameVersion || "—"),
+      trainer.updated ? h("div", "list-secondary", trainer.updated) : null),
     h("td", null, h("span", "tag " + statusClass, statusLabel)),
     h("td", null, h("div", "row-actions", quickAction(trainer))));
   row.addEventListener("click", () => openDetails(trainer));
@@ -639,7 +648,7 @@ function trainerRow(trainer) {
 }
 
 function renderCatalog() {
-  const section = el("section");
+  const section = el("section", "catalog-view");
   const seg = h("div", { class: "seg", role: "group", "aria-label": "目录视图" });
   for (const [mode, label, ico] of [["cards", "卡片", "grid"], ["list", "列表", "list"]]) {
     const node = h("button", { class: mode === viewMode ? "active" : "", type: "button", "aria-pressed": String(mode === viewMode) }, icon(ico, 13), label);
@@ -675,10 +684,11 @@ function renderCatalog() {
     return section;
   }
   if (viewMode === "list") {
-    const table = h("table", "data-table",
-      h("thead", null, h("tr", null, ["游戏", "版本 / 更新", "状态", "操作"].map((label) => h("th", null, label)))),
+    const table = h("table", "data-table catalog-table",
+      h("colgroup", null, ["game", "version", "status", "actions"].map((column) => h("col", "catalog-col-" + column))),
+      h("thead", null, h("tr", null, ["游戏", "版本 / 更新", "状态", "操作"].map((label) => h("th", { scope: "col" }, label)))),
       h("tbody", null, trainers.map(trainerRow)));
-    section.append(h("div", "panel-box", table));
+    section.append(h("div", "panel-box table-scroll", table));
   } else {
     section.append(h("div", "cards-grid", trainers.map(trainerCard)));
   }
@@ -752,11 +762,10 @@ async function launchFile(trainer, file, withGame, panelMode) {
   }
   if (panelMode === undefined) {
     const panel = await invoke("trainer_panel", { id: trainer.id });
-    panelMode = panel?.versionKey === file.key;
-    if (panelMode) {
-      void openDetails(trainer, null, "panel");
-      if (panel.session || ((panel.requiresAdmin || prefs?.options?.runAsAdmin) && !panel.hostElevated)) return;
-    }
+    if (!panel) throw Error("后台启动仅适用于 Windows。");
+    void openDetails(trainer, null, "panel", file, panel);
+    if (panel.session || (needsAdmin(panel, file) && !panel.hostElevated)) return;
+    panelMode = true;
   }
   if (withGame === undefined) withGame = Boolean(prefs?.gameLinks?.[trainer.id]) && selection?.withGame !== false;
   const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), withGame, panelMode });
@@ -938,7 +947,7 @@ function renderLibrary() {
     return section;
   }
   const rows = visible.map(libraryRow).filter(Boolean);
-  section.append(h("div", "panel-box", h("table", "data-table",
+  section.append(h("div", "panel-box table-scroll", h("table", "data-table",
     h("thead", null, h("tr", null, ["游戏", "本机版本 / 文件", "状态", "操作"].map((label) => h("th", null, label)))),
     h("tbody", null, rows))));
   return section;
@@ -1265,9 +1274,9 @@ function setTheme(light) {
 
 /* ----------------------------------------------------------------- details */
 
-async function openDetails(trainer, trigger, tab = "files") {
+async function openDetails(trainer, trigger, tab = "files", panelFile = null, panel = null) {
   closeMenu();
-  selection = { trainer, data: null, tab, backups: null, withGame: true };
+  selection = { trainer, data: null, tab, panelFile, panel, backups: null, withGame: true };
   drawerTrigger = trigger || document.activeElement;
   $("drawer-backdrop").classList.add("open");
   renderDetails();
@@ -1326,27 +1335,36 @@ async function refreshTrainerPanel(current) {
   const previous = current.panel?.session;
   const next = panel?.session;
   if (current.panel && panel && previous?.ready === next?.ready &&
-      previous?.background === next?.background && previous?.rootId === next?.rootId) return;
+      previous?.background === next?.background && previous?.rootId === next?.rootId && previous?.key === next?.key) return;
   if (panel === current.panel) return;
   const hadPanel = Boolean(current.panel);
   current.panel = panel;
   if (!hadPanel || current.tab === "panel") renderDetails();
 }
 
+function needsAdmin(panel, file) {
+  return prefs?.options?.runAsAdmin || (file?.key === panel.versionKey && panel.requiresAdmin);
+}
+
 function trainerPanelTab(current) {
   const { trainer, panel } = current;
-  const { session, shortcuts, versionKey, title, requiresAdmin, hostElevated } = panel;
+  const { session, versionKey, hostElevated } = panel;
   const files = localFiles(trainer.id);
-  const matching = files.filter((file) => file.key === versionKey);
-  const executable = matching.find((file) => /\.exe$/i.test(file.name));
-  const archive = matching.find((file) => /\.zip$/i.test(file.name));
-  const version = current.data?.versions.find((entry) => entry.key === versionKey);
-  const adminRequired = (requiresAdmin || prefs?.options?.runAsAdmin) && !hostElevated;
+  const selected = current.panelFile && files.find((file) =>
+    file.key === current.panelFile.key && file.rootId === current.panelFile.rootId);
+  const file = session ? files.find((file) => file.key === session.key && file.rootId === session.rootId)
+    : selected || preferredFile(trainer.id);
+  const executable = file && /\.exe$/i.test(file.name) ? file : null;
+  const archive = file && /\.zip$/i.test(file.name) ? file : null;
+  const mapped = (session?.key || file?.key) === versionKey;
+  const shortcuts = mapped ? panel.shortcuts : [];
+  const title = (mapped && panel.title) || labelFor(trainer);
+  const adminRequired = needsAdmin(panel, file) && !hostElevated;
   const latest = latestVersions.get(trainer.id);
-  const outdated = latest && latest.key !== versionKey;
+  const outdated = file && oldVersion(trainer.id, file);
   const independent = !session && executable && isRunning(executable);
-  const status = session ? (!session.ready ? "等待修改器窗口…" : session.background ? "修改器在后台运行" : "原窗口已打开")
-    : independent ? "原窗口正在运行"
+  const status = session ? (!session.ready ? "已启动，正在等待窗口…" : session.background ? "修改器在后台运行" : "原窗口已打开")
+    : independent ? "原窗口正在运行" : outdated ? "当前是旧版本"
       : executable ? "可从面板启动" : archive ? "待解压" : "待下载";
   const controls = h("div", "trainer-panel-actions");
   const update = async (action, control) => {
@@ -1361,7 +1379,7 @@ function trainerPanelTab(current) {
     const show = button(session.background ? "显示原窗口" : "转入后台", () => update(
       () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }), show), "secondary");
     const stop = button("关闭修改器", () => update(async () => {
-      await invoke("stop_trainer", { id: trainer.id, key: versionKey, rootId: session.rootId });
+      await invoke("stop_trainer", { id: trainer.id, key: session.key, rootId: session.rootId });
     }, stop), "ghost", "stop");
     show.disabled = !session.ready;
     controls.append(show, stop);
@@ -1374,12 +1392,10 @@ function trainerPanelTab(current) {
   } else if (executable) {
     const start = button("在后台启动", () => update(() => launchFile(trainer, executable, undefined, true), start), "primary", "play");
     start.disabled = Boolean(adminRequired);
-    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable, undefined, false), adminRequired ? "primary" : "secondary"));
+    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable, undefined, false), "ghost"));
   } else if (archive) {
     const extract = button("解压", () => update(() => extractFile(trainer, archive), extract), "primary", "box");
     controls.append(extract);
-  } else if (version) {
-    controls.append(button("下载适配版本", () => enqueueDownload(trainer, versionKey), "primary", "download"));
   } else {
     controls.append(button("查看下载版本", () => setDrawerTab("files"), "secondary"));
   }
@@ -1401,15 +1417,16 @@ function trainerPanelTab(current) {
     return h("li", "trainer-shortcut", h("span", null, label), h("kbd", "kbd", "Num " + key), trigger);
   });
   const guidance = independent ? "停止原窗口后即可在后台启动。"
-    : outdated && !session ? "最新版需要单独适配控制面板。"
+    : outdated && !session ? "请先更新或切换到最新版本。"
       : adminRequired && !session ? "在 Windows 中右键 TrainerDock，选择「以管理员身份运行」，即可使用后台控制。"
-        : "打开 Num Lock 后可在这里触发快捷键。功能状态与数值请在原窗口查看。";
+        : shortcuts.length ? "打开 Num Lock 后可在这里触发快捷键。功能状态与数值请在原窗口查看。"
+          : "使用修改器自己的快捷键。点「显示原窗口」可以查看全部功能。";
   return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
     h("div", "trainer-panel-header",
       h("div", null, h("h3", null, title), h("p", { class: "muted", role: "status" }, status)),
       controls),
     h("p", "trainer-panel-guidance muted", guidance),
-    h("ul", "trainer-shortcuts", rows),
+    rows.length ? h("ul", "trainer-shortcuts", rows) : null,
     feedback);
 }
 
@@ -1523,7 +1540,7 @@ function renderDetails() {
       (trainer.platforms || []).map((name) => h("span", "tag tag-neutral", name)))),
     h("div", "row-actions", quickAction(trainer), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
   const sections = [["files", "文件与启动"], ["saves", "存档备份"]];
-  if (selection.panel) sections.splice(1, 0, ["panel", "控制面板"]);
+  if (selection.panel && (selection.panel.session || localFiles(trainer.id).length || tab === "panel")) sections.splice(1, 0, ["panel", "控制面板"]);
   const tabs = h("div", "drawer-tabs", sections.map(([key, label]) => {
     const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key) }, label);
     node.addEventListener("click", () => setDrawerTab(key));

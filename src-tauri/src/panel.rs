@@ -6,7 +6,6 @@ pub const VERSION_KEY: &str = "4dcbc121de38ad19e58b6b42b96f0bedfe21c82f99923675f
 
 #[derive(Clone, Copy)]
 pub struct Profile {
-    pub id: u64,
     pub version_key: &'static str,
     pub title: &'static str,
     pub requires_admin: bool,
@@ -29,7 +28,6 @@ impl Profile {
 pub fn profile(id: u64) -> Option<Profile> {
     match id {
         TRAINER_ID => Some(Profile {
-            id,
             version_key: VERSION_KEY,
             title: "The Ascent · v1.0–v20261119",
             requires_admin: false,
@@ -40,7 +38,6 @@ pub fn profile(id: u64) -> Option<Profile> {
             ],
         }),
         39826 => Some(Profile {
-            id,
             version_key: "b02baba879eb778ce27b4e84663e86a1a48ad7e337e6773773a458d6917e4e6e",
             title: "黑神话：悟空 · v1.0–v1.0.20",
             requires_admin: true,
@@ -139,6 +136,7 @@ const WUKONG_SHORTCUTS: [Shortcut; 10] = [
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     root_id: String,
+    key: String,
     ready: bool,
     background: bool,
 }
@@ -152,16 +150,14 @@ mod windows {
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
         },
         path::Path,
-        sync::{Mutex, MutexGuard},
-        time::{Duration, Instant},
+        sync::{Arc, Mutex, MutexGuard},
+        time::Duration,
     };
     use windows_sys::Win32::{
-        Foundation::{HWND, LPARAM, WAIT_TIMEOUT},
-        System::{
-            Com::{
-                CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-            },
-            Threading::{GetProcessId, WaitForSingleObject},
+        Foundation::{ERROR_ELEVATION_REQUIRED, HWND, LPARAM, WAIT_TIMEOUT},
+        System::Threading::{
+            CreateProcessW, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+            PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -169,22 +165,57 @@ mod windows {
                 KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_NUMPAD0, VK_RWIN,
                 VK_SHIFT,
             },
-            Shell::{
-                ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-            },
             WindowsAndMessaging::{
                 EnumWindows, GetForegroundWindow, GetWindow, GetWindowTextLengthW,
-                GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-                SetForegroundWindow, ShowWindowAsync, GW_OWNER, SW_HIDE, SW_RESTORE,
-                SW_SHOWMINNOACTIVE, WM_CLOSE,
+                GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetForegroundWindow,
+                ShowWindowAsync, GW_OWNER, SW_HIDE, SW_RESTORE, SW_SHOWNA, WM_CLOSE,
             },
         },
     };
 
     struct Process {
         handle: OwnedHandle,
-        profile: Profile,
+        pid: u32,
+        id: u64,
+        key: String,
         root_id: String,
+        shortcuts: &'static [Shortcut],
+        background: Mutex<Background>,
+    }
+
+    struct Background {
+        enabled: bool,
+        hidden: Vec<isize>,
+    }
+
+    impl Background {
+        fn hide(&mut self, windows: Vec<HWND>) {
+            for hwnd in windows {
+                if unsafe { ShowWindowAsync(hwnd, SW_HIDE) } != 0
+                    && !self.hidden.contains(&(hwnd as isize))
+                {
+                    self.hidden.push(hwnd as isize);
+                }
+            }
+        }
+
+        fn show_auxiliary(&mut self, pid: u32, main: HWND) {
+            for hwnd in self.hidden.drain(..).map(|hwnd| hwnd as HWND) {
+                let mut owner = 0;
+                unsafe {
+                    GetWindowThreadProcessId(hwnd, &mut owner);
+                    if owner == pid && hwnd != main {
+                        ShowWindowAsync(hwnd, SW_SHOWNA);
+                    }
+                }
+            }
+        }
+    }
+
+    struct TrainerWindows {
+        pid: u32,
+        main: HWND,
+        visible: Vec<HWND>,
     }
 
     impl Process {
@@ -192,44 +223,49 @@ mod windows {
             unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
         }
 
-        fn window(&self) -> Option<HWND> {
-            let pid = unsafe { GetProcessId(self.handle.as_raw_handle()) };
-            if pid == 0 || !self.is_running() {
-                return None;
-            }
-            let mut search = (pid, std::ptr::null_mut::<std::ffi::c_void>());
-            // EnumWindows invokes the callback synchronously while the search stays on this stack.
-            unsafe {
-                EnumWindows(
-                    Some(find_window),
-                    (&mut search as *mut (u32, HWND)) as LPARAM,
-                )
+        fn windows(&self) -> TrainerWindows {
+            let mut windows = TrainerWindows {
+                pid: self.pid,
+                main: std::ptr::null_mut(),
+                visible: Vec::new(),
             };
-            (!search.1.is_null() && self.is_running()).then_some(search.1)
+            if self.is_running() {
+                // EnumWindows invokes the callback synchronously on this stack.
+                unsafe {
+                    EnumWindows(
+                        Some(find_window),
+                        (&mut windows as *mut TrainerWindows) as LPARAM,
+                    )
+                };
+            }
+            windows
         }
 
-        fn background(&self, hwnd: HWND) -> bool {
-            unsafe {
-                if self.profile.requires_admin {
-                    IsWindowVisible(hwnd) == 0
-                } else {
-                    IsIconic(hwnd) != 0
+        fn hide_windows(&self) {
+            if let Ok(mut background) = self.background.lock() {
+                if background.enabled {
+                    background.hide(self.windows().visible);
                 }
             }
         }
     }
 
     unsafe extern "system" fn find_window(hwnd: HWND, param: LPARAM) -> i32 {
-        let search = unsafe { &mut *(param as *mut (u32, HWND)) };
+        let windows = unsafe { &mut *(param as *mut TrainerWindows) };
         let mut pid = 0;
         unsafe {
             GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == search.0
-                && GetWindow(hwnd, GW_OWNER).is_null()
-                && (IsWindowVisible(hwnd) != 0 || GetWindowTextLengthW(hwnd) > 0)
-            {
-                search.1 = hwnd;
-                return 0;
+            if pid == windows.pid {
+                let visible = IsWindowVisible(hwnd) != 0;
+                if visible {
+                    windows.visible.push(hwnd);
+                }
+                if windows.main.is_null()
+                    && GetWindow(hwnd, GW_OWNER).is_null()
+                    && (visible || GetWindowTextLengthW(hwnd) > 0)
+                {
+                    windows.main = hwnd;
+                }
             }
         }
         1
@@ -240,29 +276,11 @@ mod windows {
         path.as_os_str().encode_wide().chain(Some(0)).collect()
     }
 
-    struct ShellApartment;
-
-    impl ShellApartment {
-        fn initialize() -> Result<Self, String> {
-            let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
-            if unsafe { CoInitializeEx(std::ptr::null(), flags) } < 0 {
-                return Err("无法初始化 Windows 启动服务。".into());
-            }
-            Ok(Self)
-        }
-    }
-
-    impl Drop for ShellApartment {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() };
-        }
-    }
-
     #[derive(Default)]
-    pub struct Panel(Mutex<Option<Process>>);
+    pub struct Panel(Mutex<Option<Arc<Process>>>);
 
     impl Panel {
-        fn active(&self) -> Result<MutexGuard<'_, Option<Process>>, String> {
+        fn active(&self) -> Result<MutexGuard<'_, Option<Arc<Process>>>, String> {
             let mut active = self.0.lock().map_err(|_| "控制面板暂时不可用。")?;
             if active.as_ref().is_some_and(|process| !process.is_running()) {
                 *active = None;
@@ -270,74 +288,96 @@ mod windows {
             Ok(active)
         }
 
-        pub fn start(&self, file: &Path, root_id: String, profile: Profile) -> Result<(), String> {
+        pub fn start(
+            &self,
+            file: &Path,
+            root_id: String,
+            id: u64,
+            key: String,
+            shortcuts: &'static [Shortcut],
+        ) -> Result<(), String> {
             let mut active = self.active()?;
             if active.is_some() {
                 return Err("已有修改器在控制面板中运行。".into());
             }
-            let directory = file.parent().ok_or("无法定位修改器目录。")?;
-            let path = shell_path(file);
-            let directory = shell_path(directory);
             if crate::system::running_images().contains(&crate::file_name(file).to_lowercase()) {
-                return Err("此版本已经在运行。关闭原窗口后再从面板启动。".into());
+                return Err("此版本已在运行，请先停止修改器。".into());
             }
-            let _com = ShellApartment::initialize()?;
-            let mut launch = SHELLEXECUTEINFOW {
-                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-                fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-                lpFile: path.as_ptr(),
-                lpDirectory: directory.as_ptr(),
-                nShow: if profile.requires_admin {
-                    SW_HIDE
-                } else {
-                    SW_SHOWMINNOACTIVE
-                },
+            let directory = shell_path(file.parent().ok_or("无法定位修改器目录。")?);
+            let path = shell_path(file);
+            let startup = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                dwFlags: STARTF_USESHOWWINDOW,
+                wShowWindow: SW_HIDE as u16,
                 ..Default::default()
             };
-            if unsafe { ShellExecuteExW(&mut launch) } == 0 {
+            let mut launched = PROCESS_INFORMATION::default();
+            let created = unsafe {
+                CreateProcessW(
+                    path.as_ptr(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    CREATE_NO_WINDOW,
+                    std::ptr::null(),
+                    directory.as_ptr(),
+                    &startup,
+                    &mut launched,
+                )
+            };
+            if created == 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED as i32) {
+                    return Err(
+                        "这个修改器需要管理员权限。请以管理员身份重新打开 TrainerDock，再点启动。"
+                            .into(),
+                    );
+                }
+                return Err(format!("无法在后台启动修改器：{error}"));
+            }
+            let _thread = unsafe { OwnedHandle::from_raw_handle(launched.hThread) };
+            let process = Arc::new(Process {
+                handle: unsafe { OwnedHandle::from_raw_handle(launched.hProcess) },
+                pid: launched.dwProcessId,
+                id,
+                key,
+                root_id,
+                shortcuts,
+                background: Mutex::new(Background {
+                    enabled: true,
+                    hidden: Vec::new(),
+                }),
+            });
+            let watched = Arc::downgrade(&process);
+            if let Err(error) = std::thread::Builder::new().spawn(move || {
+                while let Some(process) = watched.upgrade().filter(|process| process.is_running()) {
+                    process.hide_windows();
+                    drop(process);
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            }) {
+                *active = Some(process);
                 return Err(format!(
-                    "无法启动修改器：{}",
-                    std::io::Error::last_os_error()
+                    "后台窗口管理无法启动，请在控制面板停止修改器：{error}"
                 ));
             }
-            if launch.hProcess.is_null() {
-                return Err("Windows 未返回修改器进程，请从任务栏查看原窗口。".into());
-            }
-            *active = Some(Process {
-                handle: unsafe { OwnedHandle::from_raw_handle(launch.hProcess) },
-                profile,
-                root_id,
-            });
-            let process = active.as_ref().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(6);
-            while process.is_running() && Instant::now() < deadline {
-                if let Some(hwnd) = process.window() {
-                    if process.background(hwnd) {
-                        return Ok(());
-                    }
-                    unsafe { ShowWindowAsync(hwnd, launch.nShow) };
-                }
-                std::thread::sleep(Duration::from_millis(75));
-            }
-            Err(if process.is_running() {
-                "未确认原窗口已转入后台。请在控制面板查看或停止修改器。"
-            } else {
-                "修改器启动后已退出。"
-            }
-            .into())
+            *active = Some(process);
+            Ok(())
         }
 
         pub fn session(&self, id: u64) -> Result<Option<Session>, String> {
             let active = self.active()?;
             Ok(active
                 .as_ref()
-                .filter(|process| process.profile.id == id)
+                .filter(|process| process.id == id)
                 .map(|process| {
-                    let hwnd = process.window();
+                    let windows = process.windows();
                     Session {
                         root_id: process.root_id.clone(),
-                        ready: hwnd.is_some(),
-                        background: hwnd.is_some_and(|hwnd| process.background(hwnd)),
+                        key: process.key.clone(),
+                        ready: !windows.main.is_null(),
+                        background: windows.visible.is_empty(),
                     }
                 }))
         }
@@ -346,38 +386,56 @@ mod windows {
             let active = self.active()?;
             let process = active
                 .as_ref()
-                .filter(|process| process.profile.id == id)
+                .filter(|process| process.id == id)
                 .ok_or("修改器已退出。")?;
-            let hwnd = process.window().ok_or("还未找到修改器窗口。")?;
-            unsafe {
-                let mode = if !background {
-                    SW_RESTORE
-                } else if process.profile.requires_admin {
-                    SW_HIDE
-                } else {
-                    SW_SHOWMINNOACTIVE
-                };
-                if ShowWindowAsync(hwnd, mode) == 0 {
-                    return Err("无法切换原窗口，请使用任务栏。".into());
-                }
-                if !background {
-                    SetForegroundWindow(hwnd);
-                }
+            let mut keep_hidden = process
+                .background
+                .lock()
+                .map_err(|_| "后台窗口暂时不可用。")?;
+            let windows = process.windows();
+            if windows.main.is_null() {
+                return Err("还未找到修改器窗口。".into());
+            }
+            keep_hidden.enabled = background;
+            if background {
+                keep_hidden.hide(windows.visible);
+            } else if unsafe { ShowWindowAsync(windows.main, SW_RESTORE) } != 0 {
+                keep_hidden.show_auxiliary(process.pid, windows.main);
+                unsafe { SetForegroundWindow(windows.main) };
+            } else {
+                return Err("Windows 无法显示原窗口。".into());
             }
             Ok(())
         }
 
-        pub fn stop(&self, id: u64, root_id: &str) -> Result<bool, String> {
+        pub fn restore_on_exit(&self) {
+            let id = self
+                .active()
+                .ok()
+                .and_then(|active| active.as_ref().map(|process| process.id));
+            if let Some(id) = id {
+                let _ = self.set_background(id, false);
+            }
+        }
+
+        pub fn stop(&self, id: u64, root_id: &str, key: &str) -> Result<bool, String> {
             let active = self.active()?;
-            let Some(process) = active
-                .as_ref()
-                .filter(|process| process.profile.id == id && process.root_id == root_id)
-            else {
+            let Some(process) = active.as_ref().filter(|process| {
+                process.id == id && process.root_id == root_id && process.key == key
+            }) else {
                 return Ok(false);
             };
-            if let Some(hwnd) = process.window() {
-                if unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0 {
-                    unsafe { WaitForSingleObject(process.handle.as_raw_handle(), 1500) };
+            let hwnd = process.windows().main;
+            if !hwnd.is_null() && unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0 {
+                unsafe { WaitForSingleObject(process.handle.as_raw_handle(), 1500) };
+            }
+            if process.is_running() {
+                // Keep the fallback scoped to the process handle returned by CreateProcessW.
+                unsafe {
+                    let handle = process.handle.as_raw_handle();
+                    if TerminateProcess(handle, 1) != 0 {
+                        WaitForSingleObject(handle, 2000);
+                    }
                 }
             }
             Ok(!process.is_running())
@@ -392,21 +450,23 @@ mod windows {
             let active = self.active()?;
             let process = active
                 .as_ref()
-                .filter(|process| process.profile.id == id)
+                .filter(|process| process.id == id)
                 .ok_or("修改器已退出。")?;
             let shortcut = process
-                .profile
                 .shortcuts
                 .iter()
                 .find(|shortcut| shortcut.key == key)
                 .ok_or("这个快捷键尚未适配。")?;
-            let hwnd = process.window().ok_or("还未找到修改器窗口。")?;
+            let windows = process.windows();
+            if windows.main.is_null() {
+                return Err("还未找到修改器窗口。".into());
+            }
             let host_hwnd = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
             unsafe {
                 if GetForegroundWindow() != host_hwnd {
                     return Err("请先切回 TrainerDock，再触发快捷键。".into());
                 }
-                if !process.background(hwnd) {
+                if !windows.visible.is_empty() {
                     return Err("请先将原窗口转入后台，再从控制面板触发。".into());
                 }
                 if GetKeyState(i32::from(VK_NUMLOCK)) & 1 == 0 {
@@ -450,7 +510,14 @@ pub struct Panel;
 
 #[cfg(not(windows))]
 impl Panel {
-    pub fn start(&self, _: &std::path::Path, _: String, _: Profile) -> Result<(), String> {
+    pub fn start(
+        &self,
+        _: &std::path::Path,
+        _: String,
+        _: u64,
+        _: String,
+        _: &'static [Shortcut],
+    ) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
     pub fn session(&self, _: u64) -> Result<Option<Session>, String> {
@@ -459,7 +526,8 @@ impl Panel {
     pub fn set_background(&self, _: u64, _: bool) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
-    pub fn stop(&self, _: u64, _: &str) -> Result<bool, String> {
+    pub fn restore_on_exit(&self) {}
+    pub fn stop(&self, _: u64, _: &str, _: &str) -> Result<bool, String> {
         Ok(false)
     }
     pub fn trigger(&self, _: &tauri::WebviewWindow, _: u64, _: u16) -> Result<(), String> {
