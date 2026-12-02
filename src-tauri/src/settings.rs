@@ -72,6 +72,8 @@ pub struct Runtime {
 
 pub struct Store {
     data_dir: PathBuf,
+    backup_data_dir: PathBuf,
+    legacy_downloads: PathBuf,
     runtime: Mutex<Runtime>,
 }
 
@@ -126,9 +128,33 @@ fn validate_proxy(address: &str) -> Result<Url, String> {
         .ok_or_else(|| "请输入代理地址，例如 http://127.0.0.1:7890。".into())
 }
 
+fn migrate_folder(legacy: &Path, current: &Path, name: &str) -> bool {
+    let source = legacy.join(name);
+    let destination = current.join(name);
+    if !source.is_dir() || destination.exists() {
+        return !source.is_dir();
+    }
+    std::fs::create_dir_all(current).is_ok() && std::fs::rename(source, destination).is_ok()
+}
+
 impl Store {
-    pub fn load(data_dir: PathBuf) -> Result<Self, String> {
-        let mut settings = match std::fs::read(data_dir.join("settings.json")) {
+    pub fn load(data_dir: PathBuf, legacy: &Path) -> Result<Self, String> {
+        // WebView2 owns its profile in the legacy directory and can keep it locked.
+        migrate_folder(legacy, &data_dir, "downloads");
+        let backups_moved = migrate_folder(legacy, &data_dir, "backups");
+        let backup_data_dir = if backups_moved || data_dir.join("backups").is_dir() {
+            data_dir.clone()
+        } else {
+            legacy.to_owned()
+        };
+        let settings = std::fs::read(data_dir.join("settings.json")).or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                std::fs::read(legacy.join("settings.json"))
+            } else {
+                Err(error)
+            }
+        });
+        let mut settings = match settings {
             Ok(data) => serde_json::from_slice(&data).map_err(|_| "无法读取 settings.json。")?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::default(),
             Err(error) => return Err(download::disk_error(error)),
@@ -142,6 +168,8 @@ impl Store {
         };
         Ok(Self {
             data_dir,
+            backup_data_dir,
+            legacy_downloads: legacy.join("downloads"),
             runtime: Mutex::new(Runtime { settings, client }),
         })
     }
@@ -176,8 +204,8 @@ impl Store {
         Ok(self.access()?.settings.clone())
     }
 
-    pub fn data_dir(&self) -> &Path {
-        &self.data_dir
+    pub fn backup_data_dir(&self) -> &Path {
+        &self.backup_data_dir
     }
 
     pub fn set_options(&self, options: Options) -> Result<(), String> {
@@ -254,8 +282,12 @@ impl Store {
 
     fn roots(&self, settings: &Settings) -> Vec<PathBuf> {
         let mut roots = vec![self.active_root(settings)];
-        for path in std::iter::once(self.data_dir.join("downloads"))
-            .chain(settings.previous_directories.iter().cloned())
+        for path in [
+            self.data_dir.join("downloads"),
+            self.legacy_downloads.clone(),
+        ]
+        .into_iter()
+        .chain(settings.previous_directories.iter().cloned())
         {
             if !roots.contains(&path) {
                 roots.push(path);
@@ -343,6 +375,45 @@ pub fn canonical_in_root(root: &Path, file: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_with_an_existing_webview_profile_and_preserves_user_data() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy = temp.path().join("legacy");
+        let current = temp.path().join("TrainerDock");
+        std::fs::create_dir_all(legacy.join("EBWebView")).unwrap();
+        std::fs::create_dir_all(legacy.join("downloads")).unwrap();
+        std::fs::create_dir_all(legacy.join("backups")).unwrap();
+        let cache = legacy.join("EBWebView").join("profile");
+        std::fs::write(&cache, b"profile").unwrap();
+        #[cfg(windows)]
+        let _locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&cache)
+                .unwrap()
+        };
+        let original = br#"{"options":{"backupKeep":9}}"#;
+        std::fs::write(legacy.join("settings.json"), original).unwrap();
+        std::fs::write(legacy.join("downloads").join("file"), b"download").unwrap();
+        std::fs::write(legacy.join("backups").join("file"), b"backup").unwrap();
+        let store = Store::load(current.clone(), &legacy).unwrap();
+        assert!(cache.is_file());
+        assert_eq!(store.settings().unwrap().options.backup_keep, 9);
+        assert_eq!(store.backup_data_dir(), current);
+        assert!(current.join("downloads/file").is_file());
+        assert!(current.join("backups/file").is_file());
+        assert_eq!(store.snapshot().unwrap().1[0], current.join("downloads"));
+        store.set_options(Options::default()).unwrap();
+        let restarted = Store::load(current, &legacy).unwrap();
+        assert_eq!(restarted.settings().unwrap().options.backup_keep, 5);
+        assert_eq!(
+            std::fs::read(legacy.join("settings.json")).unwrap(),
+            original
+        );
+    }
 
     #[test]
     fn validates_proxy_and_version_keys() {

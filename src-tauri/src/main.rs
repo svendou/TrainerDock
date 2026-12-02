@@ -448,7 +448,7 @@ async fn launch_trainer(
     };
     if config.options.backup_before_launch {
         if let Some(source) = config.save_directories.get(&id).cloned() {
-            let data_dir = state.data_dir().to_path_buf();
+            let data_dir = state.backup_data_dir().to_path_buf();
             let keep = config.options.backup_keep as usize;
             match blocking(move || {
                 let made = backup::create(&data_dir, id, &source, "auto")?;
@@ -618,7 +618,7 @@ async fn choose_save_directory(
 
 #[tauri::command]
 async fn list_backups(id: u64, state: State<'_, Store>) -> Result<Vec<backup::Backup>, String> {
-    let data_dir = state.data_dir().to_path_buf();
+    let data_dir = state.backup_data_dir().to_path_buf();
     blocking(move || Ok(backup::list(&data_dir, id))).await
 }
 
@@ -634,26 +634,26 @@ fn save_directory(state: &Store, id: u64) -> Result<PathBuf, String> {
 #[tauri::command]
 async fn create_backup(id: u64, state: State<'_, Store>) -> Result<backup::Backup, String> {
     let source = save_directory(&state, id)?;
-    let data_dir = state.data_dir().to_path_buf();
+    let data_dir = state.backup_data_dir().to_path_buf();
     blocking(move || backup::create(&data_dir, id, &source, "manual")).await
 }
 
 #[tauri::command]
 async fn restore_backup(id: u64, name: String, state: State<'_, Store>) -> Result<(), String> {
     let target = save_directory(&state, id)?;
-    let data_dir = state.data_dir().to_path_buf();
+    let data_dir = state.backup_data_dir().to_path_buf();
     blocking(move || backup::restore(&data_dir, id, &name, &target)).await
 }
 
 #[tauri::command]
 async fn delete_backup(id: u64, name: String, state: State<'_, Store>) -> Result<(), String> {
-    let data_dir = state.data_dir().to_path_buf();
+    let data_dir = state.backup_data_dir().to_path_buf();
     blocking(move || backup::delete(&data_dir, id, &name)).await
 }
 
 #[tauri::command]
 async fn open_backups(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
-    let folder = backup::folder(state.data_dir(), id);
+    let folder = backup::folder(state.backup_data_dir(), id);
     tokio::fs::create_dir_all(&folder)
         .await
         .map_err(download::disk_error)?;
@@ -726,10 +726,7 @@ fn main() {
         .setup(|app| {
             let legacy_data_dir = app.path().app_local_data_dir()?;
             let data_dir = app.path().local_data_dir()?.join("TrainerDock");
-            if !data_dir.exists() && legacy_data_dir.exists() {
-                std::fs::rename(&legacy_data_dir, &data_dir).map_err(std::io::Error::other)?;
-            }
-            let state = Store::load(data_dir).map_err(std::io::Error::other)?;
+            let state = Store::load(data_dir, &legacy_data_dir).map_err(std::io::Error::other)?;
             app.manage(state);
             Ok(())
         })
