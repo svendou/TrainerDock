@@ -668,7 +668,11 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Transfers::default())
         .setup(|app| {
-            let data_dir = app.path().app_local_data_dir()?;
+            let legacy_data_dir = app.path().app_local_data_dir()?;
+            let data_dir = app.path().local_data_dir()?.join("TrainerDock");
+            if !data_dir.exists() && legacy_data_dir.exists() {
+                std::fs::rename(&legacy_data_dir, &data_dir).map_err(std::io::Error::other)?;
+            }
             let state = Store::load(data_dir).map_err(std::io::Error::other)?;
             app.manage(state);
             Ok(())

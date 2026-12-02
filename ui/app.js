@@ -1094,7 +1094,7 @@ function renderSecurity() {
   }
   const dir = d?.directory || prefs?.downloadDirectory || "";
   const command = d?.command || (dir ? `Add-MpPreference -ExclusionPath '${dir.replace(/'/g, "''")}'` : "");
-  section.append(h("div", "panel-box", { style: "padding:16px 18px" },
+  section.append(h("div", { class: "panel-box", style: "padding:16px 18px" },
     h("div", { style: "display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px" },
       h("div", null, h("h3", "panel-title", h("span", "pt-icon", icon("shieldCheck")), "把下载目录加入 Defender 排除项"),
         h("div", { class: "muted", style: "font-size:12px;margin-top:3px" }, "只排除 Trainer 适配器的下载目录 ", h("span", "mono", dir), "，不会降低其他位置的防护。")),
