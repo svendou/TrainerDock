@@ -1,6 +1,6 @@
 [package]
 name = "trainerdock"
-version = "0.2.8"
+version = "0.2.9"
 description = "FLiNG trainer download manager"
 edition = "2021"
 
@@ -26,6 +26,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
 winreg = "0.56"
 
 [profile.release]

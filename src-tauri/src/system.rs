@@ -57,6 +57,27 @@ fn is_covered(directory: &Path, exclusions: &[String]) -> bool {
 }
 
 #[cfg(windows)]
+pub fn set_caption_color(window: &tauri::WebviewWindow, rgb: Option<u32>) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let color = rgb.map_or(DWMWA_COLOR_DEFAULT, |rgb| (rgb << 8).swap_bytes());
+    // Older Windows versions keep the native theme if they reject this attribute.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd.0,
+            DWMWA_CAPTION_COLOR as u32,
+            (&color as *const u32).cast(),
+            std::mem::size_of_val(&color) as u32,
+        );
+    }
+}
+
+#[cfg(windows)]
 mod imp {
     use std::{os::windows::process::CommandExt, path::Path, process::Command};
 

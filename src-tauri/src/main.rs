@@ -648,6 +648,20 @@ async fn launch_game(id: u64, app: AppHandle, state: State<'_, Store>) -> Result
     start_game(&app, &game).await
 }
 
+#[tauri::command]
+fn set_window_appearance(window: tauri::WebviewWindow, light: bool, caption: Option<u32>) {
+    let theme = caption.map(|_| {
+        if light {
+            tauri::Theme::Light
+        } else {
+            tauri::Theme::Dark
+        }
+    });
+    let _ = window.set_theme(theme);
+    #[cfg(windows)]
+    system::set_caption_color(&window, caption);
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -660,6 +674,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_window_appearance,
             search,
             scan_games,
             launch_trainer,

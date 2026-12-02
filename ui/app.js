@@ -1230,8 +1230,17 @@ function renderSettings() {
   return section;
 }
 
-function setTheme(light) {
+const forcedColors = matchMedia("(forced-colors: active)");
+
+function applyTheme(light) {
   document.body.classList.toggle("theme-light", light);
+  const background = getComputedStyle(document.body).getPropertyValue("--bg-sidebar").trim();
+  const caption = forcedColors.matches ? null : Number.parseInt(background.slice(1), 16);
+  return invoke("set_window_appearance", { light, caption }).catch(console.error);
+}
+
+function setTheme(light) {
+  void applyTheme(light);
   try { localStorage.setItem("trainerdock.theme", light ? "light" : "dark"); } catch {}
 }
 
@@ -1488,10 +1497,15 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+let lightTheme = false;
 try {
-  document.body.classList.toggle("theme-light", localStorage.getItem("trainerdock.theme") === "light");
+  lightTheme = localStorage.getItem("trainerdock.theme") === "light";
   if (localStorage.getItem("trainerdock.sidebar") === "1") $("app-shell").classList.add("sidebar-collapsed");
 } catch {}
+void applyTheme(lightTheme);
+forcedColors.addEventListener("change", () => {
+  void applyTheme(document.body.classList.contains("theme-light"));
+});
 
 void (async () => {
   await loadSettings().catch((error) => notify(String(error), "error"));

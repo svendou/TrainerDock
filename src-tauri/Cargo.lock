@@ -4769,7 +4769,7 @@ dependencies = [
 
 [[package]]
 name = "trainerdock"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "base64 0.22.1",
  "percent-encoding",
@@ -4784,6 +4784,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
  "winreg",
  "zip",
 ]
