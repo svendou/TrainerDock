@@ -338,7 +338,7 @@ function openHelp() {
   ];
   openModal({
     title: "快捷键与帮助",
-    sub: "TrainerDock 是 FLiNG 修改器的第三方客户端，仅限单机/离线游戏使用。",
+    sub: "Trainer 适配器是 FLiNG 修改器的第三方客户端，仅限单机/离线游戏使用。",
     body: h("div", "kbd-list", rows.map(([name, keys]) =>
       h("div", "shortcut-row", h("span", null, name), h("span", null, keys.split(" ").map((key) => h("span", { class: "kbd", style: "margin-left:4px" }, key)))))),
     footer: [button("访问 FLiNG 官网", () => invoke("open_home"), "ghost", "folder"), button("知道了", closeModal, "primary")]
@@ -1104,7 +1104,7 @@ function renderSecurity() {
   section.append(h("div", "panel-box", { style: "padding:16px 18px" },
     h("div", { style: "display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px" },
       h("div", null, h("h3", "panel-title", h("span", "pt-icon", icon("shieldCheck")), "把下载目录加入 Defender 排除项"),
-        h("div", { class: "muted", style: "font-size:12px;margin-top:3px" }, "只排除 TrainerDock 的下载目录 ", h("span", "mono", dir), "，不会降低其他位置的防护。")),
+        h("div", { class: "muted", style: "font-size:12px;margin-top:3px" }, "只排除 Trainer 适配器的下载目录 ", h("span", "mono", dir), "，不会降低其他位置的防护。")),
       button(excluded === true ? "已加白" : "一键加白（需要管理员授权）", async () => {
         defender = await invoke("defender_exclude");
         updateChrome();
@@ -1203,7 +1203,7 @@ function renderSettings() {
   const panel = (title, ico, ...rows) => h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", h("span", "pt-icon", icon(ico)), title)), rows);
   const stack = h("div", "settings-stack",
     panel("常规", "game",
-      settingsRow("开机启动", "登录 Windows 时自动打开 TrainerDock。", toggle(prefs.autoStart, "开机启动", async (value) => {
+      settingsRow("开机启动", "登录 Windows 时自动打开 Trainer 适配器。", toggle(prefs.autoStart, "开机启动", async (value) => {
         await invoke("set_startup", { enabled: value });
         prefs.autoStart = value;
       })),
@@ -1224,7 +1224,7 @@ function renderSettings() {
       settingsRow("启动前自动备份存档", "需要先在修改器详情里选择该游戏的存档目录。", toggle(options.backupBeforeLaunch, "自动备份", (value) => saveOptions({ backupBeforeLaunch: value }))),
       settingsRow("每款游戏保留自动备份数", "超出后删除最旧的自动备份，手动备份不会被删除。", selectControl(options.backupKeep, [3, 5, 10, 20, 30].map((n) => [n, n + " 份"]), (value) => saveOptions({ backupKeep: Number(value) }), "备份数量"))),
     panel("关于", "shield",
-      settingsRow("TrainerDock v" + prefs.version, "FLiNG Trainer 的第三方客户端，修改器版权归原作者所有，仅限单机/离线游戏使用。",
+      settingsRow("Trainer 适配器 v" + prefs.version, "FLiNG Trainer 的第三方客户端，修改器版权归原作者所有，仅限单机/离线游戏使用。",
         button("官网", () => invoke("open_home"), "secondary", "folder"), button("快捷键", openHelp, "ghost"))));
   section.append(stack);
   return section;

@@ -42,7 +42,7 @@ html, body { font-size: 13.5px; font-feature-settings: "tnum" 1; }
 ::selection { background: rgba(56, 189, 248, 0.3); }
 :focus-visible { outline: none; box-shadow: var(--ring); }
 
-/* ---------- Titlebar (Windows 11 风格) ---------- */
+/* ---------- Legacy titlebar styles retained for compatibility ---------- */
 .titlebar {
   height: var(--titlebar-h);
   padding: 0 0 0 12px;
@@ -593,3 +593,91 @@ table.data-table tr { transition: background .12s; }
 
 [hidden] { display: none !important; }
 .status-dot.offline { background: var(--red); box-shadow: 0 0 8px var(--red); animation: none; }
+
+
+/* ---------- Native window shell and responsive desktop layout ---------- */
+.titlebar { display: none; }
+.topbar {
+  min-height: 64px;
+  height: auto;
+  padding: 10px 24px;
+  gap: 18px;
+}
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+.topbar-global {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.source-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 250px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source-status strong { color: var(--text-primary); font-weight: 650; }
+.source-status-sep { color: var(--text-muted); }
+.topbar-global .icon-btn {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+}
+.topbar-global .dot-indicator {
+  top: -4px;
+  right: -4px;
+  box-shadow: 0 0 0 2px var(--bg-panel);
+}
+.sidebar-brand { min-height: 52px; }
+.sidebar-brand-mark { width: 30px; height: 30px; border-radius: 8px; }
+.sidebar-brand-mark svg { width: 16px; height: 16px; }
+.sidebar-brand-text strong { font-size: 12.5px; }
+.sidebar-brand-text span { font-size: 10.5px; }
+.content-scroll { padding-top: 24px; }
+
+@media (max-width: 1240px) {
+  .topbar { padding-left: 18px; padding-right: 18px; gap: 12px; }
+  .page-heading { min-width: 112px; }
+  .page-heading p { display: none; }
+  .source-status { max-width: 196px; }
+  .content-scroll { padding-left: 18px; padding-right: 18px; }
+}
+
+@media (min-width: 1800px) {
+  .sidebar { width: 248px; padding-left: 14px; padding-right: 14px; }
+  .topbar { min-height: 72px; padding-left: 32px; padding-right: 32px; gap: 24px; }
+  .content-scroll { padding: 30px 32px 36px; }
+  .search-wrap { max-width: 680px; }
+  .cards-grid { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 18px; }
+}
+@media (min-width: 2560px) {
+  .sidebar { width: 264px; }
+  .content-scroll { padding-left: 48px; padding-right: 48px; }
+  .topbar { padding-left: 48px; padding-right: 48px; }
+  .source-status { max-width: 280px; }
+}
+
+@media (max-width: 1080px) {
+  .topbar { padding-left: 14px; padding-right: 14px; gap: 8px; }
+  .page-heading { min-width: 86px; }
+  .page-heading h1 { font-size: 14px; }
+  .topbar-actions { gap: 6px; }
+  .source-status { display: none; }
+  .content-scroll { padding-left: 14px; padding-right: 14px; }
+}
