@@ -102,19 +102,15 @@ html, body { font-size: 13.5px; font-feature-settings: "tnum" 1; }
 /* ---------- Sidebar ---------- */
 .sidebar { width: 232px; padding: 12px 10px; gap: 2px; transition: width .18s ease; }
 .sidebar-brand {
-  display: flex; align-items: center; gap: 10px; padding: 6px 8px 12px; margin-bottom: 4px;
+  display: grid;
+  place-items: center;
+  min-height: 52px;
+  padding: 6px 0;
+  margin-bottom: 4px;
+  font-size: 13px;
+  text-align: center;
   border-bottom: 1px solid var(--border);
 }
-.sidebar-brand-mark {
-  width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
-  background: var(--accent-soft);
-  border: 1px solid var(--border-strong);
-  display: flex; align-items: center; justify-content: center; color: var(--accent);
-}
-.sidebar-brand-mark svg { width: 18px; height: 18px; }
-.sidebar-brand-text { min-width: 0; }
-.sidebar-brand-text strong { display: block; font-size: 13px; letter-spacing: .2px; }
-.sidebar-brand-text span { font-size: 11px; color: var(--text-muted); }
 .nav-section-label { font-size: 10.5px; padding: 12px 10px 5px; letter-spacing: .1em; }
 .nav-item { position: relative; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
 .nav-item::before {
@@ -145,13 +141,12 @@ html, body { font-size: 13.5px; font-feature-settings: "tnum" 1; }
 .app-shell.sidebar-collapsed .nav-text,
 .app-shell.sidebar-collapsed .nav-section-label,
 .app-shell.sidebar-collapsed .guard-card,
-.app-shell.sidebar-collapsed .sidebar-brand-text,
 .app-shell.sidebar-collapsed .sidebar-mini-row span { display: none; }
 .app-shell.sidebar-collapsed .nav-item { justify-content: center; }
 .app-shell.sidebar-collapsed .nav-badge {
   position: absolute; top: 2px; right: 2px; font-size: 9px; padding: 0 4px; min-width: 0;
 }
-.app-shell.sidebar-collapsed .sidebar-brand { justify-content: center; padding: 4px 0 12px; }
+.app-shell.sidebar-collapsed .sidebar-brand { font-size: 12px; }
 .app-shell.sidebar-collapsed .sidebar-mini-row { justify-content: center; }
 .app-shell.sidebar-collapsed .sidebar-collapse-btn svg { transform: rotate(180deg); }
 
@@ -632,11 +627,6 @@ table.data-table tr { transition: background .12s; }
   right: -4px;
   box-shadow: 0 0 0 2px var(--bg-panel);
 }
-.sidebar-brand { min-height: 52px; }
-.sidebar-brand-mark { width: 30px; height: 30px; border-radius: 8px; }
-.sidebar-brand-mark svg { width: 16px; height: 16px; }
-.sidebar-brand-text strong { font-size: 12.5px; }
-.sidebar-brand-text span { font-size: 10.5px; }
 .content-scroll { padding-top: 24px; }
 
 @media (max-width: 1240px) {
