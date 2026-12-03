@@ -555,6 +555,22 @@ table.data-table tr { transition: background .12s; }
 .drawer-hero .cover-wrap { aspect-ratio: 2.6; max-height: clamp(76px, 26dvh, 220px); }
 .drawer-hero .cover-wrap::after { background: linear-gradient(180deg, transparent 35%, var(--bg-panel)); }
 .drawer { container: detail / inline-size; }
+.main-area > .drawer-inline {
+  flex: 1;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  box-shadow: none;
+  background: var(--bg-app);
+  animation: none;
+}
+.drawer-back { padding: 10px clamp(12px, 1.85cqi, 32px); border-bottom: 1px solid var(--border); }
+.drawer-inline .drawer-hero .cover-wrap { aspect-ratio: auto; height: clamp(112px, 25dvh, 228px); }
+.drawer-inline .drawer-hero .trainer-cover { object-position: center 35%; }
+.drawer-inline .drawer-title, .drawer-inline .drawer-tabs, .drawer-inline .drawer-body {
+  padding-inline: clamp(14px, 2.2cqi, 38px);
+}
 .drawer-title { padding: 14px 20px 8px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .drawer-title > div:first-child { flex: 1 1 220px; overflow-wrap: anywhere; }
 .drawer-body { min-height: 0; }
@@ -750,6 +766,17 @@ table.data-table tr { transition: background .12s; }
 .catalog-table tbody tr { cursor: pointer; }
 .catalog-table .list-cover { flex: 0 0 clamp(42px, 8cqi, 68px); border-radius: 6px; }
 .catalog-table .cover-fallback { font-size: 12px; letter-spacing: 0; }
+.library-table th:first-child { width: 31%; }
+.library-table th:last-child { text-align: right; }
+.library-game {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  text-align: left; border-radius: 6px; padding: 0;
+}
+.library-game:hover strong { text-decoration: underline; }
+.library-game .list-cover { flex: 0 0 clamp(42px, 8cqi, 72px); border-radius: 6px; }
+.library-game .cover-fallback { font-size: 12px; letter-spacing: 0; }
+.library-game-label { min-width: 0; overflow-wrap: anywhere; }
+.library-game-label .list-secondary { display: block; }
 .list-game-name { min-width: 0; }
 .list-secondary { margin-top: 2px; color: var(--text-muted); font-size: 11.5px; }
 .list-version { font-variant-numeric: tabular-nums; }
