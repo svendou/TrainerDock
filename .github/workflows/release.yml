@@ -58,6 +58,9 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build Windows x64 installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri build -- --ci --bundles nsis --target x86_64-pc-windows-msvc
 
       - name: Publish Windows installer
@@ -69,10 +72,25 @@ jobs:
           if ($installers.Count -ne 1) { throw "Expected one Windows installer, found $($installers.Count)." }
           $installer = $installers[0]
           $tag = $env:GITHUB_REF_NAME
+          $signaturePath = $installer.FullName + '.sig'
+          $signature = (Get-Content -Raw -LiteralPath $signaturePath -ErrorAction Stop).Trim()
+          if (!$signature) { throw 'The update signature is empty.' }
+          $manifest = Join-Path $installer.DirectoryName 'latest.json'
+          @{
+            version = $tag.Substring(1)
+            pub_date = [DateTimeOffset]::UtcNow.ToString('o')
+            platforms = @{
+              'windows-x86_64' = @{
+                signature = $signature
+                url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$tag/$($installer.Name)"
+              }
+            }
+          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+          $assets = @($installer.FullName, $signaturePath, $manifest)
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $installer.FullName --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag $installer.FullName --repo $env:GITHUB_REPOSITORY --verify-tag --generate-notes --title "TrainerDock $tag"
+            gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --verify-tag --generate-notes --title "TrainerDock $tag"
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

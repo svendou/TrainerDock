@@ -8,6 +8,8 @@ mod panel;
 mod scanner;
 mod settings;
 mod system;
+#[cfg(windows)]
+mod updater;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -790,7 +792,12 @@ fn set_window_appearance(window: tauri::WebviewWindow, light: bool, caption: Opt
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::PendingUpdate::default());
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Transfers::default())
@@ -804,6 +811,10 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            updater::check_app_update,
+            #[cfg(windows)]
+            updater::install_app_update,
             set_window_appearance,
             trainer_panel,
             set_trainer_panel_background,

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TrainerDock",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "identifier": "com.svendou.trainerdock",
   "build": {
     "frontendDist": "../ui"
@@ -11,12 +11,13 @@
     "windows": [
       {
         "label": "main",
-        "title": "Trainer 适配器",
+        "title": "Trainer 管理器",
         "width": 1440,
         "height": 900,
         "minWidth": 1024,
         "minHeight": 640,
-        "theme": "Dark"
+        "theme": "Dark",
+        "decorations": false
       }
     ],
     "security": {
@@ -45,6 +46,18 @@
         "startMenuFolder": "TrainerDock",
         "installerHooks": "installer-hooks.nsh"
       }
+    },
+    "createUpdaterArtifacts": true,
+    "resources": {
+      "icons/icon.ico": "TrainerDock.ico"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM0Qjk4QTJBODE1M0Q1RkQKUldUOTFWT0JLb3E1TklGNnlBSVRwYkRTZTFiOVFFTy94dmNTYTVya0I4cjQrRDlpK0p3Ny8yQ04K",
+      "endpoints": [
+        "https://github.com/svendou/TrainerDock/releases/latest/download/latest.json"
+      ]
     }
   }
 }

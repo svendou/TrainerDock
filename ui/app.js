@@ -313,16 +313,22 @@ function openModal({ title, sub, body, footer, size }) {
   modal.focus();
 }
 
+let cancelConfirmation;
 function closeModal() {
   $("modal-backdrop").classList.remove("open");
+  const cancel = cancelConfirmation;
+  cancelConfirmation = undefined;
+  cancel?.(false);
 }
 
 function confirmDialog(title, message, okLabel = "确定", danger = false) {
   return new Promise((resolve) => {
     const done = (value) => {
+      cancelConfirmation = undefined;
       closeModal();
       resolve(value);
     };
+    cancelConfirmation = resolve;
     openModal({
       title,
       body: h("p", { style: "margin:4px 0 0;color:var(--text-secondary)" }, message),
@@ -395,7 +401,6 @@ function switchView(next) {
   closeMenu();
   closeNotifications();
   $("page-title").textContent = pages[next][0];
-  $("page-subtitle").textContent = pages[next][1];
   $("main-content").scrollTop = 0;
   render();
   if (next === "library" && !scanAttempted) void scanGames();
@@ -1252,7 +1257,8 @@ function renderSettings() {
       settingsRow("启动前自动备份存档", "需要先在修改器详情里选择该游戏的存档目录。", toggle(options.backupBeforeLaunch, "自动备份", (value) => saveOptions({ backupBeforeLaunch: value }))),
       settingsRow("每款游戏保留自动备份数", "超出后删除最旧的自动备份，手动备份不会被删除。", selectControl(options.backupKeep, [3, 5, 10, 20, 30].map((n) => [n, n + " 份"]), (value) => saveOptions({ backupKeep: Number(value) }), "备份数量"))),
     panel("关于", "shield",
-      settingsRow("Trainer 适配器 v" + prefs.version, "FLiNG Trainer 的第三方客户端，修改器版权归原作者所有，仅限单机/离线游戏使用。",
+      settingsRow("Trainer 管理器 v" + prefs.version, "FLiNG Trainer 的第三方客户端，修改器版权归原作者所有，仅限单机/离线游戏使用。",
+        button("检查应用更新", () => checkForAppUpdate(true), "secondary", "refresh"),
         button("官网", () => invoke("open_home"), "secondary", "folder"), button("快捷键", openHelp, "ghost"))));
   section.append(stack);
   return section;
@@ -1584,7 +1590,7 @@ $("drawer-backdrop").onclick = (event) => {
   if (event.target === $("drawer-backdrop")) closeDetails();
 };
 $("modal-backdrop").onclick = (event) => {
-  if (event.target === $("modal-backdrop")) closeModal();
+  if (event.target === $("modal-backdrop") && !$("modal").querySelector(".modal-close")?.hidden) closeModal();
 };
 $("theme").onclick = () => setTheme(!document.body.classList.contains("theme-light"));
 $("btn-help").onclick = openHelp;
@@ -1594,6 +1600,7 @@ $("btn-notif").onclick = (event) => {
 };
 $("btn-guard").onclick = () => switchView("security");
 $("btn-collapse").onclick = toggleSidebar;
+$("app-update").onclick = showAppUpdate;
 $("notif-popover").addEventListener("click", (event) => event.stopPropagation());
 document.addEventListener("click", () => {
   closeMenu();
@@ -1602,13 +1609,108 @@ document.addEventListener("click", () => {
 
 function toggleSidebar() {
   const collapsed = $("app-shell").classList.toggle("sidebar-collapsed");
+  syncSidebarButton(collapsed);
   try { localStorage.setItem("trainerdock.sidebar", collapsed ? "1" : "0"); } catch {}
+}
+
+function syncSidebarButton(collapsed) {
+  const control = $("btn-collapse");
+  control.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed ? "展开侧边栏" : "折叠侧边栏";
+  control.setAttribute("aria-label", label);
+  control.title = label + " (Ctrl+B)";
+}
+
+const appWindow = window.__TAURI__.window?.getCurrentWindow();
+if (appWindow) {
+  const maximize = $("window-maximize");
+  const syncMaximize = async () => {
+    const maximized = await appWindow.isMaximized();
+    document.body.classList.toggle("window-maximized", maximized);
+    const label = maximized ? "还原窗口" : "最大化";
+    maximize.setAttribute("aria-label", label);
+    maximize.title = label;
+  };
+  const windowError = (error) => notify(String(error), "error");
+  $("window-minimize").onclick = () => appWindow.minimize().catch(windowError);
+  maximize.onclick = () => appWindow.toggleMaximize().then(syncMaximize).catch(windowError);
+  $("window-close").onclick = () => appWindow.close().catch(windowError);
+  void appWindow.onResized(() => void syncMaximize().catch(console.error)).catch(console.error);
+  void syncMaximize().catch(console.error);
+} else {
+  document.querySelector(".window-controls").hidden = true;
+}
+
+let appUpdateVersion;
+let appUpdateInstalling = false;
+let appUpdateChecking = false;
+
+async function checkForAppUpdate(manual = false) {
+  if (appUpdateChecking || appUpdateInstalling || document.hidden) return;
+  appUpdateChecking = true;
+  try {
+    appUpdateVersion = await invoke("check_app_update");
+    const control = $("app-update");
+    control.hidden = !appUpdateVersion;
+    if (appUpdateVersion) control.textContent = "更新到 v" + appUpdateVersion;
+    if (manual && !appUpdateVersion) notify("TrainerDock 已是最新版本。", "success");
+  } catch (error) {
+    if (manual) notify(String(error), "error");
+    console.warn(error);
+    return;
+  } finally {
+    appUpdateChecking = false;
+  }
+  if (manual && appUpdateVersion) await showAppUpdate();
+}
+
+async function showAppUpdate() {
+  const version = appUpdateVersion;
+  if (!version || appUpdateInstalling || appUpdateChecking) return;
+  appUpdateInstalling = true;
+  const control = $("app-update");
+  control.disabled = true;
+  try {
+    if (!(await confirmDialog("更新 TrainerDock", "安装 v" + version + " 后，应用会自动重新打开。Windows 可能会请求管理员授权。", "下载并安装"))) return;
+
+    const status = h("p", { role: "status" }, "正在连接下载服务器…");
+    const bar = h("progress", { "aria-label": "更新下载进度" });
+    openModal({
+      title: "正在更新 TrainerDock",
+      body: h("div", "app-update-detail", status, bar)
+    });
+    $("modal").querySelector(".modal-close").hidden = true;
+    const progress = new Channel();
+    progress.onmessage = ({ stage, downloaded, total }) => {
+      if (stage === "downloading") {
+        status.textContent = "正在下载 v" + version + (total ? "（" + Math.floor(downloaded * 100 / total) + "%）" : "…");
+        if (total) {
+          bar.max = total;
+          bar.value = downloaded;
+        }
+      } else {
+        bar.removeAttribute("value");
+        status.textContent = stage === "verifying" ? "正在校验安装包签名…" : "正在打开安装程序…";
+      }
+    };
+    try {
+      await invoke("install_app_update", { version, progress });
+    } catch (error) {
+      closeModal();
+      notify(String(error), "error");
+    }
+  } finally {
+    appUpdateInstalling = false;
+    control.disabled = false;
+  }
 }
 
 document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
   if (event.key === "Escape") {
-    if ($("modal-backdrop").classList.contains("open")) closeModal();
+    if ($("modal-backdrop").classList.contains("open")) {
+      if (!$("modal").querySelector(".modal-close")?.hidden) closeModal();
+    }
     else if ($("ctx-menu").classList.contains("open") || $("notif-popover").classList.contains("open")) {
       closeMenu();
       closeNotifications();
@@ -1646,6 +1748,7 @@ try {
   lightTheme = localStorage.getItem("trainerdock.theme") === "light";
   if (localStorage.getItem("trainerdock.sidebar") === "1") $("app-shell").classList.add("sidebar-collapsed");
 } catch {}
+syncSidebarButton($("app-shell").classList.contains("sidebar-collapsed"));
 void applyTheme(lightTheme);
 forcedColors.addEventListener("change", () => {
   void applyTheme(document.body.classList.contains("theme-light"));
@@ -1670,6 +1773,8 @@ void (async () => {
   if (Object.keys(filesByGame).length) void checkUpdates(true);
 })();
 setInterval(pollRunning, 6000);
+void checkForAppUpdate();
+setInterval(checkForAppUpdate, 60 * 60 * 1000);
 setInterval(() => {
   if (selection?.panel && !document.hidden) void refreshTrainerPanel(selection);
 }, 1000);
