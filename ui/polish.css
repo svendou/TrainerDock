@@ -683,8 +683,16 @@ table.data-table tr { transition: background .12s; }
 .window-controls svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.2; }
 .window-controls .restore-icon, .window-maximized .maximize-icon { display: none; }
 .window-maximized .restore-icon { display: block; }
-.app-update-link { color: var(--accent); border: 1px solid var(--border-strong); border-radius: 5px; padding: 2px 7px; white-space: nowrap; }
-.app-update-link:hover { background: var(--bg-card-hover); }
+.app-update-dot {
+  position: absolute;
+  inset: 4px 4px auto auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 0 2px var(--bg-sidebar);
+  pointer-events: none;
+}
 .app-update-detail { display: grid; gap: 10px; }
 .app-update-detail p { margin: 0; }
 .app-update-detail progress { width: 100%; accent-color: var(--accent); }
@@ -692,8 +700,7 @@ table.data-table tr { transition: background .12s; }
   .source-status { display: none; }
 }
 @container toolbar (max-width: 660px) {
-  #btn-sync-site { width: 32px; padding: 0; justify-content: center; }
-  #btn-sync-site span, .search-kbd { display: none; }
+  .search-kbd { display: none; }
   .search-clear { right: 8px; }
   .search-input { padding-right: 34px; }
   .window-controls button { width: 34px; }

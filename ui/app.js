@@ -1568,10 +1568,6 @@ function renderDetails() {
 
 /* -------------------------------------------------------------------- init */
 
-$("btn-sync-site").onclick = () => {
-  switchView("catalog");
-  void loadCatalog();
-};
 $("global-search").oninput = () => {
   clearTimeout(searchTimer);
   searchSequence++;
@@ -1652,7 +1648,10 @@ async function checkForAppUpdate(manual = false) {
     appUpdateVersion = await invoke("check_app_update");
     const control = $("app-update");
     control.hidden = !appUpdateVersion;
-    if (appUpdateVersion) control.textContent = "更新到 v" + appUpdateVersion;
+    if (appUpdateVersion) {
+      control.title = "更新到 v" + appUpdateVersion;
+      control.setAttribute("aria-label", control.title);
+    }
     if (manual && !appUpdateVersion) notify("TrainerDock 已是最新版本。", "success");
   } catch (error) {
     if (manual) notify(String(error), "error");

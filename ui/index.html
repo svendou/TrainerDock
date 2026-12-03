@@ -32,11 +32,11 @@
             <span class="search-kbd">Ctrl K</span>
           </div>
           <div class="topbar-actions">
-            <button class="btn btn-secondary" id="btn-sync-site" aria-label="刷新目录" title="刷新目录">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-              <span>刷新目录</span>
-            </button>
             <div class="topbar-global" aria-label="应用工具">
+              <button class="icon-btn" id="app-update" type="button" aria-label="应用更新" hidden>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-4 4 4-4 4 4M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                <span class="app-update-dot" aria-hidden="true"></span>
+              </button>
               <div class="source-status" title="目录数据源">
                 <span class="status-dot" id="status-dot"></span>
                 <span>数据源 <strong>flingtrainer.com</strong></span>
@@ -144,7 +144,6 @@
             <span class="sb-item" id="status-downloads">下载空闲</span>
           </div>
           <div class="statusbar-group">
-            <button class="app-update-link" type="button" id="app-update" hidden></button>
             <span class="sb-item">来源 <strong id="status-mirror" style="color:var(--text-secondary)">FLiNG</strong></span>
             <span class="sb-sep"></span>
             <a id="official" href="https://flingtrainer.com/">访问原官网 ↗</a>
