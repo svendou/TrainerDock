@@ -300,15 +300,18 @@ function closeMenu() {
   $("ctx-menu").classList.remove("open");
 }
 
-function openModal({ title, sub, body, footer, size }) {
+function openModal({ title, sub, body, footer, size, brand = false, dismissible = true }) {
   const modal = $("modal");
   modal.className = "modal" + (size ? " " + size : "");
+  modal.setAttribute("aria-labelledby", "modal-title");
   modal.replaceChildren(
     h("div", "modal-header",
-      h("div", null, h("h3", null, title), sub ? h("p", null, sub) : null),
-      h("button", { class: "modal-close", "aria-label": "关闭", onclick: closeModal }, "✕")),
-    h("div", "modal-body", body),
-    footer ? h("div", "modal-footer", footer) : null);
+      h("div", "modal-heading",
+        brand ? h("img", { class: "modal-logo", src: "logo.png", alt: "" }) : null,
+        h("div", null, h("h3", { id: "modal-title" }, title), sub ? h("p", null, sub) : null)),
+      h("button", { class: "modal-close", "aria-label": "关闭", hidden: !dismissible, onclick: closeModal }, "✕")),
+    h("div", "modal-body", body));
+  if (footer) modal.append(h("div", "modal-footer", footer));
   $("modal-backdrop").classList.add("open");
   modal.focus();
 }
@@ -1659,24 +1662,44 @@ async function showAppUpdate() {
       "稍后更新"
     ))) return;
 
-    const status = h("p", { role: "status" }, "正在连接下载服务器…");
-    const bar = h("progress", { "aria-label": "更新下载进度" });
+    const status = h("p", { class: "app-update-status", role: "status" }, "正在连接更新服务器");
+    const amount = h("span", { class: "app-update-amount", "aria-hidden": "true", hidden: true });
+    const percentage = h("span", { class: "app-update-percentage", "aria-hidden": "true", hidden: true });
+    const bar = h("progress", { "aria-label": "应用更新下载进度" });
+    const hint = h("p", "app-update-hint", "安装完成后，TrainerDock 会自动重新打开。");
     openModal({
       title: "正在更新 TrainerDock",
-      body: h("div", "app-update-detail", status, bar)
+      sub: "升级到 v" + version,
+      size: "modal-update",
+      brand: true,
+      dismissible: false,
+      body: h("div", "app-update-detail",
+        h("div", "app-update-status-row", status, percentage),
+        h("div", "app-update-track", bar),
+        amount,
+        hint)
     });
-    $("modal").querySelector(".modal-close").hidden = true;
     const progress = new Channel();
     progress.onmessage = ({ stage, downloaded, total }) => {
       if (stage === "downloading") {
-        status.textContent = "正在下载 v" + version + (total ? "（" + Math.floor(downloaded * 100 / total) + "%）" : "…");
-        if (total) {
+        if (status.textContent !== "正在下载安装包") status.textContent = "正在下载安装包";
+        amount.hidden = false;
+        amount.textContent = total > 0
+          ? fmtBytes(downloaded) + " / " + fmtBytes(total)
+          : "已下载 " + fmtBytes(downloaded);
+        percentage.hidden = !(total > 0);
+        if (total > 0) {
           bar.max = total;
-          bar.value = downloaded;
+          bar.value = Math.min(downloaded, total);
+          percentage.textContent = Math.floor(bar.value * 100 / total) + "%";
+        } else {
+          bar.removeAttribute("value");
         }
-      } else {
+      } else if (stage === "verifying" || stage === "installing") {
         bar.removeAttribute("value");
-        status.textContent = stage === "verifying" ? "正在校验安装包签名…" : "正在打开安装程序…";
+        percentage.hidden = true;
+        amount.hidden = true;
+        status.textContent = stage === "verifying" ? "正在校验安装包签名" : "正在打开安装程序";
       }
     };
     try {
