@@ -8,7 +8,7 @@ const pages = {
   library: ["库", "已下载的修改器与匹配到的本机游戏"],
   downloads: ["下载", "下载队列与已保存的文件"],
   security: ["安全与防误报", "Defender 排除项、文件完整性与误删检测"],
-  settings: ["设置", "下载、网络、启动行为与界面偏好"]
+  settings: ["设置"]
 };
 const tabOrder = ["catalog", "library", "downloads", "security", "settings"];
 const storageKey = "trainerdock.library.v1";
@@ -1267,8 +1267,7 @@ async function changeDownloadDirectory(reset = false) {
 }
 
 function renderSettings() {
-  const section = el("section");
-  section.append(heading(pages.settings[0], pages.settings[1]));
+  const section = h("section", { "aria-label": pages.settings[0] });
   if (!prefs) {
     section.append(empty("正在读取设置…", button("重试", loadSettings, "primary")));
     return section;
@@ -1282,15 +1281,15 @@ function renderSettings() {
   const panel = (title, ico, ...rows) => h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", h("span", "pt-icon", icon(ico)), title)), rows);
   const stack = h("div", "settings-stack",
     panel("常规", "game",
-      settingsRow("开机启动", "登录 Windows 时请求管理员授权，确认后打开 TrainerDock。", toggle(prefs.autoStart, "开机启动", async (value) => {
+      settingsRow("开机启动", null, toggle(prefs.autoStart, "开机启动", async (value) => {
         await invoke("set_startup", { enabled: value });
         prefs.autoStart = value;
       })),
-      settingsRow("界面主题", "暗色或浅色，立即生效。", selectControl(document.body.classList.contains("theme-light") ? "light" : "dark", [["dark", "暗色"], ["light", "浅色"]], (value) => setTheme(value === "light"), "界面主题")),
-      settingsRow("关闭窗口时", "选择点击右上角关闭按钮时的行为。", selectControl(options.closeBehavior ?? "ask",
+      settingsRow("界面主题", null, selectControl(document.body.classList.contains("theme-light") ? "light" : "dark", [["dark", "暗色"], ["light", "浅色"]], (value) => setTheme(value === "light"), "界面主题")),
+      settingsRow("关闭窗口时", null, selectControl(options.closeBehavior ?? "ask",
         [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时")),
-      settingsRow("收到更新通知", "检测到已下载的修改器有新版本时，在通知中心提醒。", toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
+      settingsRow("收到更新通知", null, toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
     panel("下载与网络", "download",
       settingsRow("下载目录", prefs.downloadDirectory,
         button("选择目录", () => changeDownloadDirectory()),
