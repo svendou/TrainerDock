@@ -176,22 +176,58 @@ function saveMetadata() {
   }
 }
 
-function labelFor(trainer) {
-  const alias = aliases.find(([name]) => normalized(name) === normalized(trainer.title));
-  return alias?.[1] || trainer.title;
-}
-
 function normalized(title) {
   return title.normalize("NFKC").toLowerCase().replace(/[™®]/g, "").replace(/[^\p{Letter}\p{Number}]/gu, "");
 }
 
+const titleIndex = new Map();
+const translatedOptions = new Map();
+try {
+  for (const [label, chinese] of JSON.parse(localStorage.getItem("trainerdock.optionTranslations") || "[]")) {
+    if (typeof label === "string" && typeof chinese === "string") translatedOptions.set(label, chinese);
+  }
+} catch {}
+const searchTitles = gameTitles.map(([english, chinese, siteTitle = english]) => {
+  for (const name of [english, siteTitle]) {
+    const key = normalized(name);
+    if (!titleIndex.has(key)) titleIndex.set(key, chinese);
+  }
+  return { english: siteTitle, chinese: normalized(chinese) };
+});
+for (const [english, chinese] of aliases) titleIndex.set(normalized(english), chinese);
+
+function labelFor(trainer) {
+  return titleIndex.get(normalized(trainer.title)) || trainer.title;
+}
+
 function searchTerms(query) {
-  if (!query) return "";
+  if (!query) return [""];
   const key = normalized(query);
-  const alias = key && aliases.find(([, name, terms]) =>
-    normalized(name).includes(key) || terms.toLowerCase().split(/\s+/).includes(query.toLowerCase())
-  );
-  return alias?.[0] || query;
+  const alias = aliases.find(([, , terms]) => terms.toLowerCase().split(/\s+/).includes(query.toLowerCase()));
+  if (alias) return [alias[0]];
+  if (!/\p{Script=Han}/u.test(key)) return [query];
+
+  const matches = searchTitles.filter((title) => title.chinese.includes(key));
+  const exact = matches.filter((title) => title.chinese === key);
+  const titles = [...new Set((exact.length ? exact : matches)
+    .sort((a, b) => Number(b.chinese.startsWith(key)) - Number(a.chinese.startsWith(key))
+      || a.chinese.length - b.chinese.length)
+    .map((title) => title.english))];
+  if (titles.length === 1) return titles;
+  if (titles.length > 1) {
+    const words = titles.map((title) => title.split(/\s+/));
+    const first = words[0];
+    const end = first.findIndex((word, index) => words.some((parts) => normalized(parts[index] || "") !== normalized(word)));
+    const prefix = end < 0 ? first : first.slice(0, end);
+    if (prefix.some((word) => /^(?!the$|and$)[a-z0-9]{3,}$/i.test(normalized(word)))) {
+      return [prefix.join(" ").replace(/[:：,–-]+$/, "")];
+    }
+    return titles.slice(0, 5);
+  }
+  const contained = searchTitles.filter((title) => title.chinese.length > 1 && key.includes(title.chinese))
+    .sort((a, b) => b.chinese.length - a.chinese.length)[0];
+  const local = aliases.find(([, chinese]) => normalized(chinese).includes(key));
+  return [contained?.english || local?.[0] || query];
 }
 
 function toggleFavorite(id) {
@@ -582,11 +618,15 @@ async function loadCatalog(page = 1) {
   $("status-dot").classList.remove("offline");
   render();
   try {
-    const query = searchTerms($("global-search").value.trim());
-    const result = await invoke("search", { query, page });
+    const terms = searchTerms($("global-search").value.trim());
+    const results = await Promise.allSettled(terms.map((query) => invoke("search", { query, page })));
     if (sequence !== searchSequence) return;
-    catalog = { ...result, page, loading: false };
-    for (const trainer of result.trainers) metadata.set(trainer.id, trainer);
+    const found = results.filter((result) => result.status === "fulfilled").map((result) => result.value);
+    if (!found.length) throw results[0].reason;
+    const trainers = new Map();
+    for (const result of found) for (const trainer of result.trainers) trainers.set(trainer.id, trainer);
+    catalog = { trainers: [...trainers.values()], hasNext: found.some((result) => result.hasNext), page, loading: false };
+    for (const trainer of catalog.trainers) metadata.set(trainer.id, trainer);
   } catch (error) {
     if (sequence !== searchSequence) return;
     catalog = { ...catalog, loading: false, error: String(error) };
@@ -614,7 +654,7 @@ function trainerCard(trainer) {
   if (statusLabel !== "待下载") tags.append(h("span", "tag " + statusClass, statusLabel));
   const art = cover(trainer);
   art.append(h("div", "cover-overlay", tags, star));
-  const name = h("button", { class: "game-name", type: "button" }, labelFor(trainer));
+  const name = h("button", { class: "game-name", type: "button", "data-catalog-game": trainer.id }, labelFor(trainer));
   name.addEventListener("click", (event) => {
     event.stopPropagation();
     openDetails(trainer, name);
@@ -631,8 +671,8 @@ function trainerCard(trainer) {
     art,
     h("div", "card-body", titles, meta, platforms.length ? h("div", "badges-row", platforms) : null,
       h("div", "card-actions", h("span", "muted-mini"), h("div", { style: "display:flex;gap:6px" },
-        button("详情", () => openDetails(trainer), "ghost"), quickAction(trainer)))));
-  card.addEventListener("click", () => openDetails(trainer));
+        button("详情", () => openDetails(trainer, name), "ghost"), quickAction(trainer)))));
+  card.addEventListener("click", () => openDetails(trainer, name));
   card.addEventListener("contextmenu", (event) => openTrainerMenu(event, trainer));
   return card;
 }
@@ -640,7 +680,7 @@ function trainerCard(trainer) {
 function trainerRow(trainer) {
   const [statusLabel, statusClass] = statusOf(trainer.id);
   const label = labelFor(trainer);
-  const name = h("button", { class: "game-name", type: "button" }, label);
+  const name = h("button", { class: "game-name", type: "button", "data-catalog-game": trainer.id }, label);
   name.addEventListener("click", (event) => {
     event.stopPropagation();
     openDetails(trainer, name);
@@ -654,7 +694,7 @@ function trainerRow(trainer) {
       trainer.updated ? h("div", "list-secondary", trainer.updated) : null),
     h("td", null, h("span", "tag " + statusClass, statusLabel)),
     h("td", null, h("div", "row-actions", quickAction(trainer))));
-  row.addEventListener("click", () => openDetails(trainer));
+  row.addEventListener("click", () => openDetails(trainer, name));
   row.addEventListener("contextmenu", (event) => openTrainerMenu(event, trainer));
   return row;
 }
@@ -1286,15 +1326,17 @@ function setTheme(light) {
 
 async function openDetails(trainer, trigger, tab = "files", panelFile = null, panel = null) {
   closeMenu();
-  const inline = view === "library";
+  const inline = view === "catalog" || view === "library";
+  const content = $("main-content");
+  const returnScroll = selection?.returnScroll ?? content.scrollTop;
   if (selection?.trainer.id !== trainer.id || drawerTrigger?.closest("#detail-drawer")) {
     drawerTrigger = trigger || document.activeElement;
   }
-  selection = { trainer, tab, panelFile, panel, inline };
+  selection = { trainer, tab, panelFile, panel, inline, returnScroll };
   const drawer = $("detail-drawer");
   if (inline) {
-    $("main-content").hidden = true;
-    $("main-content").after(drawer);
+    content.hidden = true;
+    content.after(drawer);
     drawer.classList.add("drawer-inline");
     drawer.setAttribute("role", "region");
     drawer.removeAttribute("aria-modal");
@@ -1313,6 +1355,7 @@ async function loadDetails(current) {
     if (selection !== current) return;
     current.trainer = data.trainer;
     current.history = data.history;
+    current.options = data.options;
     current.historyError = false;
     markLatest(data.trainer.id, data.latestVersion);
     saveMetadata();
@@ -1320,12 +1363,15 @@ async function loadDetails(current) {
   } catch {
     current.historyError = true;
   }
-  if (selection === current) renderDetails();
+  if (selection === current) {
+    renderDetails();
+    if (current.optionsOpen && !current.translationAttempted) void translateOptions(current);
+  }
 }
 
 function closeDetails(restoreFocus = true) {
   if (!selection) return;
-  const { inline, trainer } = selection;
+  const { inline, trainer, returnScroll } = selection;
   selection = null;
   const backdrop = $("drawer-backdrop");
   if (inline) {
@@ -1335,12 +1381,15 @@ function closeDetails(restoreFocus = true) {
     drawer.setAttribute("aria-modal", "true");
     backdrop.append(drawer);
     $("main-content").hidden = false;
+    if (restoreFocus) $("main-content").scrollTop = returnScroll;
   }
   backdrop.classList.remove("open");
   if (restoreFocus) {
-    const trigger = drawerTrigger?.isConnected ? drawerTrigger
-      : inline ? document.querySelector(`[data-library-game="${trainer.id}"]`) : null;
-    (trigger || document.querySelector(".nav-item.active"))?.focus();
+    const trigger = inline
+      ? $("main-content").contains(drawerTrigger) ? drawerTrigger
+        : $("main-content").querySelector(`[data-${view}-game="${trainer.id}"]`)
+      : drawerTrigger?.isConnected ? drawerTrigger : null;
+    (trigger || document.querySelector(".nav-item.active"))?.focus({ preventScroll: inline });
   }
   drawerTrigger = null;
 }
@@ -1485,6 +1534,55 @@ function detailFileCard(trainer, file, version) {
       button("删除", () => removeFile(trainer, file), "danger", "trash")));
 }
 
+function renderOptionList(container, current) {
+  const options = current.options || [];
+  container.replaceChildren();
+  if (!options.length) {
+    container.append(h("p", "muted", current.historyError ? "暂时无法读取官网功能列表。"
+      : current.options ? "官网暂无可展示的功能列表。" : "正在读取功能列表…"));
+    return;
+  }
+  container.append(h("ul", "detail-options-list", options.map(({ key, label }) => {
+    const chinese = translatedOptions.get(label);
+    return h("li", null, h("kbd", "kbd", key), h("span", { title: chinese ? label : null }, chinese || label));
+  })));
+  if (current.translatingOptions) {
+    container.append(h("p", { class: "detail-translation-status muted", role: "status" }, "正在翻译功能名称…"));
+  } else if (current.translationAttempted && options.some(({ label }) => !translatedOptions.has(label))) {
+    container.append(h("div", "detail-translation-status",
+      h("span", "muted", "暂未翻译的项目显示英文原文。"),
+      button("重试翻译", () => translateOptions(current), "ghost")));
+  }
+}
+
+async function translateOptions(current) {
+  if (current.translatingOptions) return;
+  const labels = [...new Set((current.options || []).map(({ label }) => label))]
+    .filter((label) => !translatedOptions.has(label));
+  if (!labels.length) return;
+  const updateList = () => {
+    const container = $("detail-options");
+    if (selection === current && container) renderOptionList(container, current);
+  };
+  current.translatingOptions = true;
+  updateList();
+  try {
+    const result = await invoke("translate_options", { labels });
+    labels.forEach((label, index) => {
+      const chinese = result[index];
+      if (typeof chinese === "string" && /\p{Script=Han}/u.test(chinese)) translatedOptions.set(label, chinese);
+    });
+    while (translatedOptions.size > 1000) translatedOptions.delete(translatedOptions.keys().next().value);
+    localStorage.setItem("trainerdock.optionTranslations", JSON.stringify([...translatedOptions]));
+  } catch {
+    // The source list stays available when translation or local storage fails.
+  } finally {
+    current.translatingOptions = false;
+    current.translationAttempted = true;
+    updateList();
+  }
+}
+
 function filesTab(current) {
   const { trainer, history, historyError } = current;
   const files = localFiles(trainer.id);
@@ -1504,9 +1602,25 @@ function filesTab(current) {
   });
   rows.push(...olderFiles.filter((file) => !listed.has(file.key)).map((file) => detailFileCard(trainer, file)));
   const historyStatus = historyError ? "历史版本暂时无法读取。" : history ? "暂无历史版本。" : "正在读取历史版本…";
+  const options = current.options || [];
+  const optionCount = options.length || trainer.options;
+  const optionsList = optionCount ? h("div", { id: "detail-options", hidden: !current.optionsOpen }) : null;
+  if (optionsList) renderOptionList(optionsList, current);
+  const optionsToggle = optionCount ? button(optionCount + " 项功能", () => {
+    current.optionsOpen = !current.optionsOpen;
+    optionsList.hidden = !current.optionsOpen;
+    optionsToggle.setAttribute("aria-expanded", String(current.optionsOpen));
+    if (current.optionsOpen && !current.translationAttempted) return translateOptions(current);
+  }, "secondary") : null;
+  if (optionsToggle) {
+    optionsToggle.setAttribute("aria-expanded", String(Boolean(current.optionsOpen)));
+    optionsToggle.setAttribute("aria-controls", "detail-options");
+  }
   return h("div", null,
     latestFiles.map((file) => detailFileCard(trainer, file)),
-    h("section", "detail-history", h("h3", null, "历史版本"),
+    h("section", "detail-history",
+      h("div", "detail-history-heading", h("h3", null, "历史版本"), optionsToggle),
+      optionsList,
       rows, rows.length && !historyError ? null : h("p", "muted", historyStatus)));
 }
 
@@ -1520,7 +1634,7 @@ function renderDetails() {
   const heroActions = h("div", "drawer-hero-actions",
     iconButton("star", fav ? "取消收藏" : "收藏", () => toggleFavorite(trainer.id), "secondary"),
     iconButton("more", "更多操作", (event) => openTrainerMenu(event, trainer), "secondary"),
-    iconButton("x", inline ? "返回库 (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
+    iconButton("x", inline ? "返回" + pages[view][0] + " (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
   art.style.position = "relative";
   const hero = h("div", "drawer-hero", art, heroActions);
   const title = h("div", "drawer-title", h("div", { style: "min-width:0" },
@@ -1528,7 +1642,6 @@ function renderDetails() {
     h("div", "badges-row", h("span", "tag " + statusClass, statusLabel),
       trainer.gameVersion ? h("span", "tag tag-neutral", "游戏 " + trainer.gameVersion) : null,
       trainer.updated ? h("span", "tag tag-neutral", "更新 " + trainer.updated) : null,
-      trainer.options ? h("span", "tag tag-neutral", trainer.options + " 项功能") : null,
       (trainer.platforms || []).map((name) => h("span", "tag tag-neutral", name)))),
     h("div", "row-actions", detailActions(selection, file), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
   const sections = [["files", "详情"]];
@@ -1554,7 +1667,8 @@ function renderDetails() {
 
 /* -------------------------------------------------------------------- init */
 
-$("global-search").oninput = () => {
+$("global-search").oninput = (event) => {
+  if (event.isComposing) return;
   clearTimeout(searchTimer);
   searchSequence++;
   catalogFilter = "all";

@@ -80,6 +80,12 @@ pub struct Version {
     pub url: Url,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct TrainerOption {
+    key: String,
+    label: String,
+}
+
 impl From<Post> for Trainer {
     fn from(post: Post) -> Self {
         let title_fragment = Html::parse_fragment(&post.title.rendered);
@@ -309,6 +315,20 @@ pub async fn load_trainer(client: &Client, id: u64) -> Result<Trainer, String> {
 }
 
 pub async fn versions(client: &Client, trainer: &Trainer) -> Result<(Vec<Version>, bool), String> {
+    let (source, html) = trainer_page(client, trainer).await?;
+    Ok(parse_versions(&source, &Html::parse_document(&html)))
+}
+
+pub async fn versions_and_options(
+    client: &Client,
+    trainer: &Trainer,
+) -> Result<(Vec<Version>, Vec<TrainerOption>), String> {
+    let (source, html) = trainer_page(client, trainer).await?;
+    let doc = Html::parse_document(&html);
+    Ok((parse_versions(&source, &doc).0, parse_options(&doc)))
+}
+
+async fn trainer_page(client: &Client, trainer: &Trainer) -> Result<(Url, String), String> {
     let source = trainer_url(&trainer.url)?;
     let html = client
         .get(source.clone())
@@ -320,11 +340,10 @@ pub async fn versions(client: &Client, trainer: &Trainer) -> Result<(Vec<Version
         .text()
         .await
         .map_err(network_error)?;
-    Ok(parse_versions(&source, &html))
+    Ok((source, html))
 }
 
-fn parse_versions(source: &Url, html: &str) -> (Vec<Version>, bool) {
-    let doc = Html::parse_document(html);
+fn parse_versions(source: &Url, doc: &Html) -> (Vec<Version>, bool) {
     let rows = Selector::parse("tr").unwrap();
     let cells = Selector::parse("td").unwrap();
     let link = Selector::parse("a.attachment-link[href]").unwrap();
@@ -368,6 +387,64 @@ fn parse_versions(source: &Url, html: &str) -> (Vec<Version>, bool) {
     (versions, has_auto)
 }
 
+fn parse_options(doc: &Html) -> Vec<TrainerOption> {
+    let headings = Selector::parse("h1, h2, h3, h4, h5, h6").unwrap();
+    let Some(heading) = doc
+        .select(&headings)
+        .find(|heading| clean_text(*heading).eq_ignore_ascii_case("options"))
+    else {
+        return Vec::new();
+    };
+    let mut text = String::new();
+    for block in heading.next_siblings().filter_map(ElementRef::wrap) {
+        if headings.matches(&block) || block.value().name() == "table" {
+            break;
+        }
+        option_text(block, &mut text);
+        text.push('\n');
+    }
+    text.lines()
+        .filter_map(|line| {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (key, label) = [" – ", " — ", " - "]
+                .iter()
+                .find_map(|separator| line.split_once(separator))?;
+            let minus = if key.ends_with("Num") {
+                label
+                    .strip_prefix("– ")
+                    .or_else(|| label.strip_prefix("- "))
+            } else {
+                None
+            };
+            let (key, label) = match minus {
+                Some(rest) => (format!("{key} –"), rest),
+                None => (key.to_owned(), label),
+            };
+            (!key.is_empty() && !label.is_empty()).then(|| TrainerOption {
+                key,
+                label: label.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn option_text(element: ElementRef<'_>, text: &mut String) {
+    let name = element.value().name();
+    if matches!(name, "script" | "style" | "svg" | "noscript") {
+        return;
+    }
+    for child in element.children() {
+        if let Some(value) = child.value().as_text() {
+            text.push_str(value);
+        } else if let Some(child) = ElementRef::wrap(child) {
+            option_text(child, text);
+        }
+    }
+    if matches!(name, "br" | "p" | "li" | "div") {
+        text.push('\n');
+    }
+}
+
 pub fn network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         return "连接 FLiNG 超时，请重试。".into();
@@ -386,6 +463,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_option_lines_without_tooltip_scripts_or_notes() {
+        let html = Html::parse_document(
+            r#"<h6>Options</h6>
+            <p>Num 1 &ndash; Infinite Health<span><svg><title>Tooltip</title></svg></span><br>
+            Ctrl+Num &ndash; &ndash; Teleport<script>ignore me</script></p>
+            <h6>Notes</h6><p>Foo &ndash; Bar</p>"#,
+        );
+        let options = parse_options(&html);
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].label, "Infinite Health");
+        assert_eq!(options[1].key, "Ctrl+Num –");
+        assert_eq!(options[1].label, "Teleport");
+    }
+
+    #[test]
     fn reads_versions_in_date_order_and_ignores_foreign_links() {
         let source = Url::parse("https://flingtrainer.com/trainer/demo/").unwrap();
         let html = r#"<table>
@@ -394,7 +486,7 @@ mod tests {
             <tr><td><a class="attachment-link" href="//example.org/downloads/other">Other</a></td><td>2026-03-01</td></tr>
             <tr><td><a class="attachment-link" href="/downloads/new,,">Demo 2</a></td><td>2026-02-01 10:00</td><td>200 KB</td></tr>
             </table>"#;
-        let (versions, has_auto) = parse_versions(&source, html);
+        let (versions, has_auto) = parse_versions(&source, &Html::parse_document(html));
         assert!(has_auto);
         assert_eq!(versions.len(), 2);
         assert_eq!(versions[0].name, "Demo 2");

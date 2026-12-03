@@ -7,6 +7,7 @@ mod panel;
 mod scanner;
 mod settings;
 mod system;
+mod translation;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
@@ -60,6 +61,7 @@ struct Details {
     trainer: Trainer,
     latest_version: Option<Version>,
     history: Vec<Version>,
+    options: Vec<catalog::TrainerOption>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -85,18 +87,24 @@ async fn details(
 ) -> Result<Details, String> {
     let (client, _) = state.snapshot()?;
     let trainer = catalog::load_trainer(&client, id).await?;
-    let (versions, _) = catalog::versions(&client, &trainer).await?;
+    let include_history = include_history.unwrap_or(false);
+    let (versions, options) = if include_history {
+        catalog::versions_and_options(&client, &trainer).await?
+    } else {
+        (catalog::versions(&client, &trainer).await?.0, Vec::new())
+    };
     let mut versions = versions.into_iter();
     let latest_version = versions.next();
     latest.remember(id, latest_version.as_ref());
     Ok(Details {
         trainer,
         latest_version,
-        history: if include_history.unwrap_or(false) {
+        history: if include_history {
             versions.collect()
         } else {
             Vec::new()
         },
+        options,
     })
 }
 
@@ -697,6 +705,7 @@ fn main() {
             verify_local,
             open_home,
             details,
+            translation::translate_options,
             download_version,
             cancel_download,
             local_library,
