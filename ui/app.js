@@ -1295,8 +1295,7 @@ function renderSettings() {
         button("选择目录", () => changeDownloadDirectory()),
         button("恢复默认", () => changeDownloadDirectory(true), "ghost"),
         button("打开", () => invoke("open_downloads"), "ghost", "folder")),
-      settingsRow("同时下载数", "超过的任务会自动排队。", selectControl(options.maxConcurrent, [1, 2, 3, 4, 5].map((n) => [n, n + " 个"]), (value) => saveOptions({ maxConcurrent: Number(value) }), "同时下载数")),
-      settingsRow("下载后自动解压 ZIP", "ZIP 解压到同一版本目录，方便直接启动。", toggle(options.autoExtract, "自动解压", (value) => saveOptions({ autoExtract: value }))),
+      settingsRow("同时下载数", null, selectControl(options.maxConcurrent, [1, 2, 3, 4, 5].map((n) => [n, n + " 个"]), (value) => saveOptions({ maxConcurrent: Number(value) }), "同时下载数")),
       settingsRow("代理", "用于连接 FLiNG 官网。", mode, address,
         button("测试连接", async () => { await invoke("test_connection", proxy()); notify("可以连接 FLiNG。", "success"); }),
         button("保存代理", async () => { await invoke("save_settings", proxy()); await loadSettings(); notify("已保存代理设置。", "success"); }, "primary"))));
