@@ -1,6 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod backup;
 mod catalog;
 mod download;
 mod library;
@@ -59,9 +58,7 @@ impl LatestVersions {
 #[serde(rename_all = "camelCase")]
 struct Details {
     trainer: Trainer,
-    versions: Vec<Version>,
-    has_auto: bool,
-    has_downloads: bool,
+    latest_version: Option<Version>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -84,27 +81,14 @@ async fn details(
     state: State<'_, Store>,
     latest: State<'_, LatestVersions>,
 ) -> Result<Details, String> {
-    let (client, roots) = state.snapshot()?;
+    let (client, _) = state.snapshot()?;
     let trainer = catalog::load_trainer(&client, id).await?;
-    let (mut versions, has_auto) = catalog::versions(&client, &trainer).await?;
-    let mut has_downloads = false;
-    for root in roots {
-        let folder = root.join(id.to_string());
-        has_downloads |= download::has_downloads(&folder).await;
-        for version in &mut versions {
-            if !version.downloaded {
-                version.downloaded = download::find_file(&folder.join(&version.key))
-                    .await
-                    .is_some();
-            }
-        }
-    }
-    latest.remember(id, versions.first());
+    let (versions, _) = catalog::versions(&client, &trainer).await?;
+    let latest_version = versions.into_iter().next();
+    latest.remember(id, latest_version.as_ref());
     Ok(Details {
         trainer,
-        versions,
-        has_auto,
-        has_downloads,
+        latest_version,
     })
 }
 
@@ -440,8 +424,6 @@ async fn scan_games() -> Result<Vec<scanner::Game>, String> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Launched {
-    backup: Option<String>,
-    backup_error: Option<String>,
     elevated: bool,
     latest_required: Option<Version>,
 }
@@ -451,7 +433,6 @@ async fn launch_trainer(
     id: u64,
     key: String,
     root_id: String,
-    with_game: bool,
     panel_mode: Option<bool>,
     app: AppHandle,
     state: State<'_, Store>,
@@ -464,8 +445,6 @@ async fn launch_trainer(
     let config = state.settings()?;
     let panel_mode = panel_mode.unwrap_or(true);
     let mut launched = Launched {
-        backup: None,
-        backup_error: None,
         elevated: system::is_elevated() || config.options.run_as_admin,
         latest_required: None,
     };
@@ -501,22 +480,6 @@ async fn launch_trainer(
     {
         return Err("请以管理员身份重新打开 TrainerDock，再从控制面板启动。".into());
     }
-    if config.options.backup_before_launch {
-        if let Some(source) = config.save_directories.get(&id).cloned() {
-            let data_dir = state.backup_data_dir().to_path_buf();
-            let keep = config.options.backup_keep as usize;
-            match blocking(move || {
-                let made = backup::create(&data_dir, id, &source, "auto")?;
-                backup::prune(&data_dir, id, keep);
-                Ok(made)
-            })
-            .await
-            {
-                Ok(made) => launched.backup = Some(made.name),
-                Err(error) => launched.backup_error = Some(error),
-            }
-        }
-    }
     if panel_mode {
         let app = app.clone();
         let shortcuts = profile.map_or(&[][..], |profile| profile.shortcuts);
@@ -532,11 +495,6 @@ async fn launch_trainer(
         app.opener()
             .open_path(file.to_string_lossy(), None::<&str>)
             .map_err(|error| format!("无法启动修改器：{error}"))?;
-    }
-    if with_game {
-        if let Some(game) = config.game_links.get(&id).cloned() {
-            start_game(&app, &game).await?;
-        }
     }
     Ok(launched)
 }
@@ -672,114 +630,6 @@ async fn defender_exclude(state: State<'_, Store>) -> Result<system::DefenderSta
 }
 
 #[tauri::command]
-async fn choose_save_directory(
-    id: u64,
-    reset: bool,
-    app: AppHandle,
-    state: State<'_, Store>,
-) -> Result<Preferences, String> {
-    if reset {
-        state.set_save_directory(id, None)?;
-    } else if let Some(folder) = app
-        .dialog()
-        .file()
-        .set_title("选择这款游戏的存档目录")
-        .blocking_pick_folder()
-    {
-        let folder = folder.into_path().map_err(download::disk_error)?;
-        state.set_save_directory(id, Some(folder))?;
-    }
-    state.preferences()
-}
-
-#[tauri::command]
-async fn list_backups(id: u64, state: State<'_, Store>) -> Result<Vec<backup::Backup>, String> {
-    let data_dir = state.backup_data_dir().to_path_buf();
-    blocking(move || Ok(backup::list(&data_dir, id))).await
-}
-
-fn save_directory(state: &Store, id: u64) -> Result<PathBuf, String> {
-    state
-        .settings()?
-        .save_directories
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| "请先选择这款游戏的存档目录。".into())
-}
-
-#[tauri::command]
-async fn create_backup(id: u64, state: State<'_, Store>) -> Result<backup::Backup, String> {
-    let source = save_directory(&state, id)?;
-    let data_dir = state.backup_data_dir().to_path_buf();
-    blocking(move || backup::create(&data_dir, id, &source, "manual")).await
-}
-
-#[tauri::command]
-async fn restore_backup(id: u64, name: String, state: State<'_, Store>) -> Result<(), String> {
-    let target = save_directory(&state, id)?;
-    let data_dir = state.backup_data_dir().to_path_buf();
-    blocking(move || backup::restore(&data_dir, id, &name, &target)).await
-}
-
-#[tauri::command]
-async fn delete_backup(id: u64, name: String, state: State<'_, Store>) -> Result<(), String> {
-    let data_dir = state.backup_data_dir().to_path_buf();
-    blocking(move || backup::delete(&data_dir, id, &name)).await
-}
-
-#[tauri::command]
-async fn open_backups(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
-    let folder = backup::folder(state.backup_data_dir(), id);
-    tokio::fs::create_dir_all(&folder)
-        .await
-        .map_err(download::disk_error)?;
-    app.opener()
-        .open_path(folder.to_string_lossy(), None::<&str>)
-        .map_err(download::disk_error)
-}
-
-#[tauri::command]
-fn link_game(
-    id: u64,
-    game: Option<String>,
-    state: State<'_, Store>,
-) -> Result<Preferences, String> {
-    state.set_game_link(id, game.filter(|game| !game.trim().is_empty()))?;
-    state.preferences()
-}
-
-async fn start_game(app: &AppHandle, game_id: &str) -> Result<(), String> {
-    let wanted = game_id.to_owned();
-    let game = blocking(move || {
-        scanner::scan()
-            .into_iter()
-            .find(|game| game.id == wanted)
-            .ok_or_else(|| "没有在本机找到关联的游戏，请重新扫描后再关联。".to_string())
-    })
-    .await?;
-    if game.launch.is_empty() {
-        return Err("这款游戏不支持从 TrainerDock 启动。".into());
-    }
-    let opened = if game.launch.contains("://") {
-        app.opener().open_url(&game.launch, None::<&str>)
-    } else {
-        app.opener().open_path(&game.launch, None::<&str>)
-    };
-    opened.map_err(|_| "无法启动游戏。".into())
-}
-
-#[tauri::command]
-async fn launch_game(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
-    let game = state
-        .settings()?
-        .game_links
-        .get(&id)
-        .cloned()
-        .ok_or("请先在详情中关联本机游戏。")?;
-    start_game(&app, &game).await
-}
-
-#[tauri::command]
 fn set_window_appearance(window: tauri::WebviewWindow, light: bool, caption: Option<u32>) {
     let theme = caption.map(|_| {
         if light {
@@ -857,14 +707,6 @@ fn main() {
             choose_directory,
             defender_status,
             defender_exclude,
-            choose_save_directory,
-            list_backups,
-            create_backup,
-            restore_backup,
-            delete_backup,
-            open_backups,
-            link_game,
-            launch_game
         ])
         .build(tauri::generate_context!())
         .expect("start TrainerDock")

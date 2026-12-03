@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 
 const pages = {
   catalog: ["发现", "FLiNG 最近更新的修改器"],
-  library: ["修改器库", "已下载的修改器与匹配到的本机游戏"],
+  library: ["库", "已下载的修改器与匹配到的本机游戏"],
   downloads: ["下载", "下载队列与已保存的文件"],
   security: ["安全与防误报", "Defender 排除项、文件完整性与误删检测"],
   settings: ["设置", "下载、网络、启动行为与界面偏好"]
@@ -100,7 +100,6 @@ const icons = {
   box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
   search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
   game: '<rect x="2" y="6" width="20" height="12" rx="4"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><circle cx="15.5" cy="11" r=".8"/><circle cx="17.5" cy="13" r=".8"/>',
-  save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
@@ -228,7 +227,7 @@ function openNotifications() {
   const marks = { update: "↑", warn: "!", done: "✓", info: "i" };
   for (const notice of notices) {
     const color = colors[notice.kind] || "accent";
-    const item = h("div", { class: "notif-item" + (notice.read ? "" : " unread"), role: "button", tabindex: "0" },
+    const item = h("button", { class: "notif-item" + (notice.read ? "" : " unread"), type: "button" },
       h("div", { class: "notif-icon", style: `background:var(--${color}-soft);color:var(--${color})` }, marks[notice.kind] || "i"),
       h("div", { style: "min-width:0;flex:1" },
         h("div", "notif-title", notice.title),
@@ -261,6 +260,7 @@ function openNotifications() {
   pop.style.top = rect.bottom + 6 + "px";
   pop.style.left = Math.max(8, Math.min(window.innerWidth - 368, rect.right - 360)) + "px";
   pop.classList.add("open");
+  pop.querySelector("button").focus();
 }
 
 function closeNotifications() {
@@ -269,10 +269,13 @@ function closeNotifications() {
 
 /* ----------------------------------------------------------- menu & modal */
 
+let menuTrigger;
+
 function openMenu(event, items) {
   event.preventDefault();
   event.stopPropagation();
   closeNotifications();
+  menuTrigger = event.target.closest("button") || document.activeElement;
   const menu = $("ctx-menu");
   menu.replaceChildren();
   for (const item of items) {
@@ -282,7 +285,7 @@ function openMenu(event, items) {
     }
     const node = h("button", { class: item.danger ? "danger" : "", role: "menuitem", type: "button" }, h("span", null, item.label));
     node.addEventListener("click", () => {
-      closeMenu();
+      closeMenu(true);
       Promise.resolve().then(item.action).catch((error) => notify(String(error), "error"));
     });
     menu.append(node);
@@ -290,16 +293,25 @@ function openMenu(event, items) {
   menu.classList.add("open");
   const x = event.clientX || event.target.getBoundingClientRect().left;
   const y = event.clientY || event.target.getBoundingClientRect().bottom;
-  menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + "px";
-  menu.style.top = Math.min(y, window.innerHeight - menu.offsetHeight - 8) + "px";
+  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + "px";
+  menu.querySelector("button").focus({ preventScroll: true });
 }
 
-function closeMenu() {
+function closeMenu(restoreFocus = false) {
   $("ctx-menu").classList.remove("open");
+  if (restoreFocus) menuTrigger?.focus({ preventScroll: true });
+  menuTrigger = null;
 }
+
+let modalTrigger;
 
 function openModal({ title, sub, body, footer, size, brand = false, dismissible = true }) {
   const modal = $("modal");
+  const backdrop = $("modal-backdrop");
+  if (!backdrop.classList.contains("open")) modalTrigger = document.activeElement;
+  closeMenu();
+  closeNotifications();
   modal.className = "modal" + (size ? " " + size : "");
   modal.setAttribute("aria-labelledby", "modal-title");
   modal.replaceChildren(
@@ -307,16 +319,18 @@ function openModal({ title, sub, body, footer, size, brand = false, dismissible 
       h("div", "modal-heading",
         brand ? h("img", { class: "modal-logo", src: "logo.png", alt: "" }) : null,
         h("div", null, h("h3", { id: "modal-title" }, title), sub ? h("p", null, sub) : null)),
-      h("button", { class: "modal-close", "aria-label": "关闭", hidden: !dismissible, onclick: closeModal }, "✕")),
+      h("button", { class: "modal-close", type: "button", "aria-label": "关闭", hidden: !dismissible, onclick: closeModal }, icon("x", 16))),
     h("div", "modal-body", body));
   if (footer) modal.append(h("div", "modal-footer", footer));
-  $("modal-backdrop").classList.add("open");
+  backdrop.classList.add("open");
   modal.focus();
 }
 
 let cancelConfirmation;
 function closeModal() {
   $("modal-backdrop").classList.remove("open");
+  modalTrigger?.focus({ preventScroll: true });
+  modalTrigger = null;
   const cancel = cancelConfirmation;
   cancelConfirmation = undefined;
   cancel?.(false);
@@ -354,6 +368,21 @@ function openHelp() {
   });
 }
 
+function openAbout() {
+  openModal({
+    title: "关于 Trainer 管理器",
+    sub: prefs?.version ? "v" + prefs.version : null,
+    size: "modal-update",
+    brand: true,
+    body: h("p", "about-description", "FLiNG Trainer 的第三方客户端，仅限单机或离线游戏使用。修改器版权归原作者所有。"),
+    footer: [
+      button("快捷键", openHelp, "ghost"),
+      button("FLiNG 官网", () => invoke("open_home"), "secondary", "folder"),
+      button("检查应用更新", () => { closeModal(); return checkForAppUpdate(true); }, "primary", "refresh")
+    ]
+  });
+}
+
 /* ------------------------------------------------------------------ chrome */
 
 function updateChrome() {
@@ -385,7 +414,7 @@ function switchView(next) {
 }
 
 function render() {
-  for (const tab of document.querySelectorAll(".nav-item")) {
+  for (const tab of document.querySelectorAll(".nav-item[data-tab]")) {
     const active = tab.dataset.tab === view;
     tab.classList.toggle("active", active);
     if (active) tab.setAttribute("aria-current", "page");
@@ -754,7 +783,7 @@ function fileArgs(id, file) {
   return { id, key: file.key, rootId: file.rootId };
 }
 
-async function launchFile(trainer, file, withGame, panelMode) {
+async function launchFile(trainer, file, panelMode) {
   if (oldVersion(trainer.id, file)) {
     notify("请使用最新版修改器。", "warn");
     return;
@@ -766,8 +795,7 @@ async function launchFile(trainer, file, withGame, panelMode) {
     if (panel.session || (needsAdmin(panel, file) && !panel.hostElevated)) return;
     panelMode = true;
   }
-  if (withGame === undefined) withGame = Boolean(prefs?.gameLinks?.[trainer.id]) && selection?.withGame !== false;
-  const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), withGame, panelMode });
+  const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), panelMode });
   if (result.latestRequired) {
     markLatest(trainer.id, result.latestRequired);
     render();
@@ -776,8 +804,6 @@ async function launchFile(trainer, file, withGame, panelMode) {
     return;
   }
   notify("已启动 " + labelFor(trainer) + (result.elevated ? "（管理员）" : ""), "success");
-  if (result.backup) notify("已自动备份存档。", "info");
-  if (result.backupError) notify("存档备份失败：" + result.backupError, "warn");
   if (panelMode && selection?.trainer.id === trainer.id) await refreshTrainerPanel(selection);
   setTimeout(pollRunning, 1500);
 }
@@ -873,7 +899,7 @@ async function checkUpdates(quiet = false) {
         try {
           const data = await invoke("details", { id });
           metadata.set(id, data.trainer);
-          markLatest(id, data.versions[0]);
+          markLatest(id, data.latestVersion);
         } catch {
           failed++;
         }
@@ -925,7 +951,7 @@ function libraryRow(id) {
 }
 
 function renderLibrary() {
-  const section = h("section", { "aria-label": "修改器库" });
+  const section = h("section", { "aria-label": "库" });
   const scan = button(scanning ? "扫描中…" : "扫描本机游戏", () => scanGames(true), "primary", "search");
   scan.disabled = Boolean(scanning);
   const owned = Object.keys(filesByGame).length;
@@ -1180,7 +1206,7 @@ function renderSecurity() {
       step("3", "先把下载目录加入排除项，再回到这里点击「重新下载」。"))),
     h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "修改器没反应怎么办")), h("div", "step-list",
       step("!", "确认 TrainerDock 已获得管理员授权，并检查键盘 NumLock 是否开启。"),
-      step("!", "游戏更新后修改器可能失效，请到「修改器库」检查更新。"),
+      step("!", "游戏更新后修改器可能失效，请到「库」检查更新。"),
       step("!", "带 EAC / BattlEye 的联机游戏请勿使用修改器，可能导致封号。")))));
   return section;
 }
@@ -1274,14 +1300,7 @@ function renderSettings() {
       settingsRow("下载后自动解压 ZIP", "ZIP 解压到同一版本目录，方便直接启动。", toggle(options.autoExtract, "自动解压", (value) => saveOptions({ autoExtract: value }))),
       settingsRow("代理", "用于连接 FLiNG 官网。", mode, address,
         button("测试连接", async () => { await invoke("test_connection", proxy()); notify("可以连接 FLiNG。", "success"); }),
-        button("保存代理", async () => { await invoke("save_settings", proxy()); await loadSettings(); notify("已保存代理设置。", "success"); }, "primary"))),
-    panel("启动与存档", "play",
-      settingsRow("启动前自动备份存档", "需要先在修改器详情里选择该游戏的存档目录。", toggle(options.backupBeforeLaunch, "自动备份", (value) => saveOptions({ backupBeforeLaunch: value }))),
-      settingsRow("每款游戏保留自动备份数", "超出后删除最旧的自动备份，手动备份不会被删除。", selectControl(options.backupKeep, [3, 5, 10, 20, 30].map((n) => [n, n + " 份"]), (value) => saveOptions({ backupKeep: Number(value) }), "备份数量"))),
-    panel("关于", "shield",
-      settingsRow("Trainer 管理器 v" + prefs.version, "FLiNG Trainer 的第三方客户端，修改器版权归原作者所有，仅限单机/离线游戏使用。",
-        button("检查应用更新", () => checkForAppUpdate(true), "secondary", "refresh"),
-        button("官网", () => invoke("open_home"), "secondary", "folder"), button("快捷键", openHelp, "ghost"))));
+        button("保存代理", async () => { await invoke("save_settings", proxy()); await loadSettings(); notify("已保存代理设置。", "success"); }, "primary"))));
   section.append(stack);
   return section;
 }
@@ -1308,7 +1327,7 @@ async function openDetails(trainer, trigger, tab = "files", panelFile = null, pa
   if (selection?.trainer.id !== trainer.id || drawerTrigger?.closest("#detail-drawer")) {
     drawerTrigger = trigger || document.activeElement;
   }
-  selection = { trainer, data: null, tab, panelFile, panel, backups: null, withGame: true, inline };
+  selection = { trainer, tab, panelFile, panel, inline };
   const drawer = $("detail-drawer");
   if (inline) {
     $("main-content").hidden = true;
@@ -1329,13 +1348,13 @@ async function loadDetails(current) {
     const data = await invoke("details", { id: current.trainer.id });
     metadata.set(data.trainer.id, data.trainer);
     if (selection !== current) return;
-    current.data = data;
     current.trainer = data.trainer;
-    markLatest(data.trainer.id, data.versions[0]);
+    markLatest(data.trainer.id, data.latestVersion);
     saveMetadata();
     render();
   } catch (error) {
-    current.error = String(error);
+    if (selection === current) notify(String(error), "warn");
+    return;
   }
   if (selection === current) renderDetails();
 }
@@ -1362,23 +1381,10 @@ function closeDetails(restoreFocus = true) {
   drawerTrigger = null;
 }
 
-async function loadBackups() {
-  const current = selection;
-  if (!current) return;
-  try {
-    current.backups = await invoke("list_backups", { id: current.trainer.id });
-  } catch (error) {
-    current.backups = [];
-    notify(String(error), "error");
-  }
-  if (selection === current) renderDetails();
-}
-
 function setDrawerTab(tab) {
   selection.tab = tab;
   $("detail-drawer").querySelector(".drawer-body").scrollTop = 0;
   if (tab === "panel") void refreshTrainerPanel(selection);
-  if (tab === "saves" && !selection.backups) void loadBackups();
   renderDetails();
 }
 
@@ -1443,16 +1449,16 @@ function trainerPanelTab(current) {
   } else if (outdated) {
     controls.append(updates.has(trainer.id)
       ? button("更新", () => enqueueDownload(trainer, latest.key), "primary", "up")
-      : button("查看最新版", () => setDrawerTab("files"), "secondary"));
+      : button("查看本地文件", () => setDrawerTab("files"), "secondary"));
   } else if (executable) {
-    const start = button("在后台启动", () => update(() => launchFile(trainer, executable, undefined, true), start), "primary", "play");
+    const start = button("在后台启动", () => update(() => launchFile(trainer, executable, true), start), "primary", "play");
     start.disabled = Boolean(adminRequired);
-    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable, undefined, false), "ghost"));
+    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable, false), "ghost"));
   } else if (archive) {
     const extract = button("解压", () => update(() => extractFile(trainer, archive), extract), "primary", "box");
     controls.append(extract);
   } else {
-    controls.append(button("查看下载版本", () => setDrawerTab("files"), "secondary"));
+    controls.append(quickAction(trainer));
   }
   const feedback = h("p", { class: "trainer-panel-feedback muted", role: "status" });
   const rows = shortcuts.map(({ label, key }) => {
@@ -1485,21 +1491,9 @@ function trainerPanelTab(current) {
     feedback);
 }
 
-function filesTab(trainer, data) {
+function filesTab(trainer) {
   const body = h("div");
   const files = localFiles(trainer.id);
-  const linked = prefs?.gameLinks?.[trainer.id];
-  const game = localGames.find((entry) => entry.id === linked) || matches.get(trainer.id);
-  body.append(h("div", "drawer-section", h("h3", null, "本机游戏"),
-    h("div", "file-card",
-      game ? h("div", null, h("strong", null, game.title), h("span", { class: "tag tag-green", style: "margin-left:8px" }, game.platform)) : h("div", "muted", linked ? "已关联游戏，重新扫描后可显示详情。" : "尚未关联本机游戏。关联后可以随修改器一起启动游戏。"),
-      h("div", { class: "field-row", style: "margin-top:10px" },
-        selectControl(linked || "", [["", "不关联"], ...localGames.map((entry) => [entry.id, entry.title + " · " + entry.platform])], async (value) => {
-          prefs = await invoke("link_game", { id: trainer.id, game: value || null });
-          renderDetails();
-        }, "关联本机游戏"),
-        button(scanning ? "扫描中…" : "扫描本机游戏", () => scanGames(true), "secondary", "search")),
-      linked ? h("div", "row-actions", button("单独启动游戏", () => invoke("launch_game", { id: trainer.id }), "secondary", "game")) : null)));
   body.append(h("h3", { style: "margin:0 0 8px;font-size:13px" }, "本地文件"));
   if (!files.length) body.append(h("p", "muted", "还没有下载这个修改器。"));
   for (const file of files) {
@@ -1523,67 +1517,19 @@ function filesTab(trainer, data) {
         button("删除", () => removeFile(trainer, file), "danger", "trash")));
     body.append(card);
   }
-  if (files.some((file) => /\.exe$/i.test(file.name)) && linked) {
-    const input = h("input", { type: "checkbox" });
-    input.checked = selection.withGame;
-    input.addEventListener("change", () => { selection.withGame = input.checked; });
-    body.append(h("label", { class: "muted", style: "display:flex;gap:6px;align-items:center;font-size:12px;margin-bottom:12px" }, input, "启动修改器时同时启动关联的游戏"));
-  }
-  body.append(h("h3", { style: "margin:14px 0 8px;font-size:13px" }, "官网下载"));
-  if (!data) {
-    body.append(h("p", "muted", selection.error || "正在读取版本…"));
-  } else {
-    if (!data.versions.length) body.append(h("p", "muted", "没有找到独立版。"));
-    data.versions.forEach((version, index) => {
-      body.append(h("div", "version-row",
-        h("div", null, h("strong", null, version.name), index === 0 ? h("span", { class: "tag tag-blue", style: "margin-left:6px" }, "最新") : null,
-          h("p", { class: "muted", style: "margin:2px 0 0;font-size:11.5px" }, [version.date, version.size].filter(Boolean).join(" · "))),
-        version.downloaded ? h("span", "tag tag-green", "已下载") : button("下载", () => enqueueDownload(trainer, version.key), "primary", "download")));
-    });
-    if (data.hasAuto) body.append(h("div", { style: "margin-top:10px" }, button("在官网查看自动更新版", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
-  }
-  return body;
-}
-
-function savesTab(trainer) {
-  const body = h("div");
-  const folder = prefs?.saveDirectories?.[trainer.id];
-  body.append(h("div", "alert-box alert-info", icon("save", 18), h("div", null, h("strong", null, "为什么要备份存档？"),
-    " 修改任务道具或资源可能导致坏档。选择存档目录后，启动修改器前会自动备份，可随时还原。")));
-  body.append(h("div", "drawer-section", h("h3", null, "存档目录"), h("div", "field-row",
-    h("input", { class: "text-input mono", readonly: true, value: folder || "", placeholder: "尚未选择存档目录" }),
-    button("选择", async () => { prefs = await invoke("choose_save_directory", { id: trainer.id, reset: false }); renderDetails(); }),
-    folder ? button("清除", async () => { prefs = await invoke("choose_save_directory", { id: trainer.id, reset: true }); renderDetails(); }, "ghost") : null)));
-  const list = selection.backups;
-  body.append(h("div", "drawer-section",
-    h("div", { style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px" }, h("h3", { style: "margin:0" }, "备份 (" + (list ? list.length : "…") + ")"),
-      h("div", "row-actions",
-        button("打开备份目录", () => invoke("open_backups", { id: trainer.id }), "ghost", "folder"),
-        (() => { const node = button("立即备份", async () => { await invoke("create_backup", { id: trainer.id }); notify("已备份存档。", "success"); await loadBackups(); }, "primary", "save"); node.disabled = !folder; return node; })())),
-    list == null ? h("p", "muted", "正在读取…") : !list.length ? h("p", "muted", "还没有备份。") : list.map((backup) => h("div", "backup-row",
-      h("div", null, h("strong", null, fmtTime(backup.created)), h("span", { class: "tag " + (backup.kind === "auto" ? "tag-blue" : backup.kind === "restore" ? "tag-amber" : "tag-neutral"), style: "margin-left:8px" }, { auto: "自动", manual: "手动", restore: "还原前" }[backup.kind]),
-        h("div", { class: "muted", style: "font-size:11.5px" }, fmtBytes(backup.size))),
-      h("div", "row-actions",
-        button("还原", async () => {
-          if (!(await confirmDialog("还原存档", "当前存档会先自动备份一份，然后用这个备份覆盖。", "还原"))) return;
-          await invoke("restore_backup", { id: trainer.id, name: backup.name });
-          notify("已还原存档。", "success");
-          await loadBackups();
-        }, "secondary", "refresh"),
-        iconButton("trash", "删除备份", async () => { await invoke("delete_backup", { id: trainer.id, name: backup.name }); await loadBackups(); }))))));
   return body;
 }
 
 function renderDetails() {
   if (!selection) return;
-  const { trainer, data, tab, inline } = selection;
+  const { trainer, tab, inline } = selection;
   const [statusLabel, statusClass] = statusOf(trainer.id);
   const fav = favorites.has(trainer.id);
   const art = cover(trainer);
   const heroActions = h("div", "drawer-hero-actions",
     iconButton("star", fav ? "取消收藏" : "收藏", () => toggleFavorite(trainer.id), "secondary"),
     iconButton("more", "更多操作", (event) => openTrainerMenu(event, trainer), "secondary"),
-    iconButton("x", inline ? "返回修改器库 (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
+    iconButton("x", inline ? "返回库 (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
   art.style.position = "relative";
   const hero = h("div", "drawer-hero", art, heroActions);
   const title = h("div", "drawer-title", h("div", { style: "min-width:0" },
@@ -1594,21 +1540,21 @@ function renderDetails() {
       trainer.options ? h("span", "tag tag-neutral", trainer.options + " 项功能") : null,
       (trainer.platforms || []).map((name) => h("span", "tag tag-neutral", name)))),
     h("div", "row-actions", quickAction(trainer), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
-  const sections = [["files", "文件与启动"], ["saves", "存档备份"]];
-  if (selection.panel && (selection.panel.session || localFiles(trainer.id).length || tab === "panel")) sections.splice(1, 0, ["panel", "控制面板"]);
-  const tabs = h("div", "drawer-tabs", sections.map(([key, label]) => {
+  const sections = [["files", "文件与启动"]];
+  if (selection.panel && (selection.panel.session || localFiles(trainer.id).length || tab === "panel")) sections.push(["panel", "控制面板"]);
+  const tabs = sections.length > 1 ? h("div", "drawer-tabs", sections.map(([key, label]) => {
     const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key) }, label);
     node.addEventListener("click", () => setDrawerTab(key));
     return node;
-  }));
+  })) : null;
   const drawer = $("detail-drawer");
   const activeTab = tab === "panel" && selection.panel;
   const scroll = drawer.querySelector(".drawer-body")?.scrollTop ?? 0;
-  const body = h("div", "drawer-body", activeTab ? trainerPanelTab(selection) : tab === "saves" ? savesTab(trainer) : filesTab(trainer, data));
+  const body = h("div", "drawer-body", activeTab ? trainerPanelTab(selection) : filesTab(trainer));
   drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
   const focusedShortcut = activeTab && drawer.contains(document.activeElement)
     ? document.activeElement.getAttribute("aria-label") : null;
-  drawer.replaceChildren(hero, title, tabs, body);
+  drawer.replaceChildren(hero, title, ...(tabs ? [tabs] : []), body);
   if (focusedShortcut) {
     [...body.querySelectorAll("button[aria-label]")].find((node) => node.getAttribute("aria-label") === focusedShortcut)?.focus({ preventScroll: true });
   }
@@ -1626,7 +1572,7 @@ $("global-search").oninput = () => {
   searchTimer = setTimeout(() => void loadCatalog(), 320);
 };
 $("search-clear").onclick = clearSearch;
-for (const tab of document.querySelectorAll(".nav-item")) tab.onclick = () => switchView(tab.dataset.tab);
+for (const tab of document.querySelectorAll(".nav-item[data-tab]")) tab.onclick = () => switchView(tab.dataset.tab);
 $("drawer-backdrop").onclick = (event) => {
   if (event.target === $("drawer-backdrop")) closeDetails();
 };
@@ -1635,6 +1581,7 @@ $("modal-backdrop").onclick = (event) => {
 };
 $("theme").onclick = () => setTheme(!document.body.classList.contains("theme-light"));
 $("btn-help").onclick = openHelp;
+$("btn-about").onclick = openAbout;
 $("btn-notif").onclick = (event) => {
   event.stopPropagation();
   openNotifications();
@@ -1642,6 +1589,13 @@ $("btn-notif").onclick = (event) => {
 $("btn-collapse").onclick = toggleSidebar;
 $("refresh-catalog").onclick = refreshCatalog;
 $("app-update").onclick = showAppUpdate;
+$("ctx-menu").addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  event.preventDefault();
+  const items = [...$("ctx-menu").querySelectorAll("button")];
+  const step = event.key === "ArrowDown" ? 1 : -1;
+  items[(items.indexOf(document.activeElement) + step + items.length) % items.length]?.focus();
+});
 $("notif-popover").addEventListener("click", (event) => event.stopPropagation());
 document.addEventListener("click", () => {
   closeMenu();
@@ -1823,12 +1777,25 @@ async function showAppUpdate() {
 
 document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
+  if (event.key === "Tab" && $("modal-backdrop").classList.contains("open")) {
+    const modal = $("modal");
+    const buttons = [...modal.querySelectorAll("button:not(:disabled):not([hidden]), input:not(:disabled):not([hidden])")];
+    const first = buttons[0];
+    const last = buttons.at(-1);
+    const active = document.activeElement;
+    if (active === modal || active === (event.shiftKey ? first : last) || !modal.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+    return;
+  }
   if (event.key === "Escape") {
     if ($("modal-backdrop").classList.contains("open")) {
       if (!$("modal").querySelector(".modal-close")?.hidden) closeModal();
     }
     else if ($("ctx-menu").classList.contains("open") || $("notif-popover").classList.contains("open")) {
-      closeMenu();
+      if ($("notif-popover").classList.contains("open")) $("btn-notif").focus();
+      closeMenu(true);
       closeNotifications();
     } else closeDetails();
   }

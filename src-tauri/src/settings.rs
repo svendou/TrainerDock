@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -34,8 +33,6 @@ pub struct Options {
     pub max_concurrent: u8,
     pub auto_extract: bool,
     pub run_as_admin: bool,
-    pub backup_before_launch: bool,
-    pub backup_keep: u8,
     pub notify_updates: bool,
     pub close_behavior: CloseBehavior,
 }
@@ -46,8 +43,6 @@ impl Default for Options {
             max_concurrent: 2,
             auto_extract: true,
             run_as_admin: false,
-            backup_before_launch: true,
-            backup_keep: 5,
             notify_updates: true,
             close_behavior: CloseBehavior::Ask,
         }
@@ -57,7 +52,6 @@ impl Default for Options {
 impl Options {
     fn normalized(mut self) -> Self {
         self.max_concurrent = self.max_concurrent.clamp(1, 5);
-        self.backup_keep = self.backup_keep.clamp(1, 30);
         self
     }
 }
@@ -70,10 +64,6 @@ pub struct Settings {
     pub download_directory: Option<PathBuf>,
     previous_directories: Vec<PathBuf>,
     pub options: Options,
-    /// Per-trainer game save folder used for backups, keyed by trainer id.
-    pub save_directories: BTreeMap<u64, PathBuf>,
-    /// Per-trainer local game binding (scanner game id), keyed by trainer id.
-    pub game_links: BTreeMap<u64, String>,
 }
 
 pub struct Runtime {
@@ -83,7 +73,6 @@ pub struct Runtime {
 
 pub struct Store {
     data_dir: PathBuf,
-    backup_data_dir: PathBuf,
     legacy_downloads: PathBuf,
     runtime: Mutex<Runtime>,
 }
@@ -96,8 +85,6 @@ pub struct Preferences {
     download_directory: PathBuf,
     auto_start: bool,
     options: Options,
-    save_directories: BTreeMap<u64, PathBuf>,
-    game_links: BTreeMap<u64, String>,
     version: &'static str,
 }
 
@@ -152,12 +139,6 @@ impl Store {
     pub fn load(data_dir: PathBuf, legacy: &Path) -> Result<Self, String> {
         // WebView2 owns its profile in the legacy directory and can keep it locked.
         migrate_folder(legacy, &data_dir, "downloads");
-        let backups_moved = migrate_folder(legacy, &data_dir, "backups");
-        let backup_data_dir = if backups_moved || data_dir.join("backups").is_dir() {
-            data_dir.clone()
-        } else {
-            legacy.to_owned()
-        };
         let settings = std::fs::read(data_dir.join("settings.json")).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 std::fs::read(legacy.join("settings.json"))
@@ -179,7 +160,6 @@ impl Store {
         };
         Ok(Self {
             data_dir,
-            backup_data_dir,
             legacy_downloads: legacy.join("downloads"),
             runtime: Mutex::new(Runtime { settings, client }),
         })
@@ -205,8 +185,6 @@ impl Store {
             download_directory: self.active_root(settings),
             auto_start: auto_start()?,
             options: settings.options.clone(),
-            save_directories: settings.save_directories.clone(),
-            game_links: settings.game_links.clone(),
             version: env!("CARGO_PKG_VERSION"),
         })
     }
@@ -215,34 +193,8 @@ impl Store {
         Ok(self.access()?.settings.clone())
     }
 
-    pub fn backup_data_dir(&self) -> &Path {
-        &self.backup_data_dir
-    }
-
     pub fn set_options(&self, options: Options) -> Result<(), String> {
         self.modify(|settings| settings.options = options.normalized())
-    }
-
-    pub fn set_save_directory(&self, id: u64, folder: Option<PathBuf>) -> Result<(), String> {
-        self.modify(|settings| match folder {
-            Some(folder) => {
-                settings.save_directories.insert(id, folder);
-            }
-            None => {
-                settings.save_directories.remove(&id);
-            }
-        })
-    }
-
-    pub fn set_game_link(&self, id: u64, game: Option<String>) -> Result<(), String> {
-        self.modify(|settings| match game {
-            Some(game) => {
-                settings.game_links.insert(id, game);
-            }
-            None => {
-                settings.game_links.remove(&id);
-            }
-        })
     }
 
     fn modify(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
@@ -443,20 +395,19 @@ mod tests {
                 .open(&cache)
                 .unwrap()
         };
-        let original = br#"{"options":{"backupKeep":9}}"#;
+        let original = br#"{"options":{"backupKeep":9,"maxConcurrent":3}}"#;
         std::fs::write(legacy.join("settings.json"), original).unwrap();
         std::fs::write(legacy.join("downloads").join("file"), b"download").unwrap();
         std::fs::write(legacy.join("backups").join("file"), b"backup").unwrap();
         let store = Store::load(current.clone(), &legacy).unwrap();
         assert!(cache.is_file());
-        assert_eq!(store.settings().unwrap().options.backup_keep, 9);
-        assert_eq!(store.backup_data_dir(), current);
+        assert_eq!(store.settings().unwrap().options.max_concurrent, 3);
         assert!(current.join("downloads/file").is_file());
-        assert!(current.join("backups/file").is_file());
+        assert!(legacy.join("backups/file").is_file());
         assert_eq!(store.snapshot().unwrap().1[0], current.join("downloads"));
         store.set_options(Options::default()).unwrap();
         let restarted = Store::load(current, &legacy).unwrap();
-        assert_eq!(restarted.settings().unwrap().options.backup_keep, 5);
+        assert_eq!(restarted.settings().unwrap().options.max_concurrent, 2);
         assert_eq!(
             std::fs::read(legacy.join("settings.json")).unwrap(),
             original
@@ -483,12 +434,10 @@ mod tests {
     fn clamps_options_and_reads_old_settings() {
         let options = Options {
             max_concurrent: 0,
-            backup_keep: 99,
             ..Options::default()
         }
         .normalized();
         assert_eq!(options.max_concurrent, 1);
-        assert_eq!(options.backup_keep, 30);
         let old: Settings = serde_json::from_str(r#"{"proxyMode":"direct"}"#).unwrap();
         assert_eq!(old.options.max_concurrent, 2);
         assert!(old.options.auto_extract);

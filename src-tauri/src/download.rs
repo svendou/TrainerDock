@@ -85,18 +85,6 @@ pub async fn find_file(directory: &Path) -> Option<PathBuf> {
     archive
 }
 
-pub async fn has_downloads(directory: &Path) -> bool {
-    let Ok(mut entries) = fs::read_dir(directory).await else {
-        return false;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        if find_file(&entry.path()).await.is_some() {
-            return true;
-        }
-    }
-    false
-}
-
 fn file_name(suggested: &str, fallback: &str, extension: &str) -> String {
     let stem = Path::new(suggested)
         .extension()

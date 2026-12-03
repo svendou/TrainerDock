@@ -953,8 +953,6 @@
     .row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
     .page-controls { display: flex; justify-content: center; align-items: center; gap: 10px; margin: 16px 0; }
     .drawer-cover { max-height: 230px; margin-bottom: 16px; }
-    .version-row { padding: 12px 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-    .version-row > div:first-child { min-width: 0; overflow-wrap: anywhere; }
     .setting-row { gap: 12px; flex-wrap: wrap; }
     .setting-row input[type="text"] { min-width: min(280px, 100%); }
     .file-hash { user-select: all; overflow-wrap: anywhere; margin-top: 6px; }
