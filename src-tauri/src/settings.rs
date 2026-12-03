@@ -314,6 +314,10 @@ impl Store {
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 #[cfg(windows)]
 const APP_NAME: &str = "TrainerDock";
+#[cfg(windows)]
+const STARTUP_KEY: &str = "Software\\TrainerDock";
+#[cfg(windows)]
+const STARTUP_PATH: &str = "StartupPath";
 
 #[cfg(windows)]
 fn auto_start() -> Result<bool, String> {
@@ -338,7 +342,21 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
         .map_err(|_| "无法更新 Windows 开机启动设置。")?;
     let result = if enabled {
         let exe = std::env::current_exe().map_err(|_| "无法取得 TrainerDock 的安装路径。")?;
-        key.set_value(APP_NAME, &format!("\"{}\"", exe.display()))
+        let windows = std::env::var_os("SystemRoot").ok_or("无法取得 Windows 目录。")?;
+        let powershell =
+            PathBuf::from(windows).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        // Store the executable separately to stay under Windows' 260-character Run limit.
+        let command = format!(
+            r#""{}" -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath (Get-ItemPropertyValue 'HKCU:\{STARTUP_KEY}' '{STARTUP_PATH}') -Verb RunAs""#,
+            powershell.display()
+        );
+        let (startup, _) = user
+            .create_subkey(STARTUP_KEY)
+            .map_err(|_| "无法保存开机启动路径。")?;
+        startup
+            .set_value(STARTUP_PATH, &dunce::simplified(&exe).as_os_str())
+            .map_err(|_| "无法保存开机启动路径。")?;
+        key.set_value(APP_NAME, &command)
     } else {
         key.delete_value(APP_NAME)
     };
@@ -347,6 +365,25 @@ pub fn set_auto_start(enabled: bool) -> Result<(), String> {
         Err(error) if !enabled && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err("无法更新 Windows 开机启动设置。".into()),
     }
+}
+
+#[cfg(windows)]
+pub fn migrate_auto_start() -> Result<(), String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let value = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN_KEY)
+        .and_then(|key| key.get_value::<String, _>(APP_NAME));
+    if let Ok(value) = value {
+        let exe = std::env::current_exe().map_err(|_| "无法取得 TrainerDock 的安装路径。")?;
+        if value
+            .trim()
+            .trim_matches('"')
+            .eq_ignore_ascii_case(&exe.to_string_lossy())
+        {
+            return set_auto_start(true);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]

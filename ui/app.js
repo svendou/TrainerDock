@@ -1237,7 +1237,7 @@ function renderSettings() {
   const panel = (title, ico, ...rows) => h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", h("span", "pt-icon", icon(ico)), title)), rows);
   const stack = h("div", "settings-stack",
     panel("常规", "game",
-      settingsRow("开机启动", "登录 Windows 时自动打开 Trainer 适配器。", toggle(prefs.autoStart, "开机启动", async (value) => {
+      settingsRow("开机启动", "登录 Windows 时请求管理员授权，确认后打开 TrainerDock。", toggle(prefs.autoStart, "开机启动", async (value) => {
         await invoke("set_startup", { enabled: value });
         prefs.autoStart = value;
       })),
@@ -1254,7 +1254,6 @@ function renderSettings() {
         button("测试连接", async () => { await invoke("test_connection", proxy()); notify("可以连接 FLiNG。", "success"); }),
         button("保存代理", async () => { await invoke("save_settings", proxy()); await loadSettings(); notify("已保存代理设置。", "success"); }, "primary"))),
     panel("启动与存档", "play",
-      settingsRow("以管理员身份启动修改器", "多数游戏需要管理员权限才能写入内存，启动时会弹出 UAC 确认。", toggle(options.runAsAdmin, "管理员启动", (value) => saveOptions({ runAsAdmin: value }))),
       settingsRow("启动前自动备份存档", "需要先在修改器详情里选择该游戏的存档目录。", toggle(options.backupBeforeLaunch, "自动备份", (value) => saveOptions({ backupBeforeLaunch: value }))),
       settingsRow("每款游戏保留自动备份数", "超出后删除最旧的自动备份，手动备份不会被删除。", selectControl(options.backupKeep, [3, 5, 10, 20, 30].map((n) => [n, n + " 份"]), (value) => saveOptions({ backupKeep: Number(value) }), "备份数量"))),
     panel("关于", "shield",

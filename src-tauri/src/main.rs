@@ -807,6 +807,10 @@ fn main() {
             let legacy_data_dir = app.path().app_local_data_dir()?;
             let data_dir = app.path().local_data_dir()?.join("TrainerDock");
             let state = Store::load(data_dir, &legacy_data_dir).map_err(std::io::Error::other)?;
+            #[cfg(windows)]
+            if let Err(error) = settings::migrate_auto_start() {
+                eprintln!("{error}");
+            }
             app.manage(state);
             Ok(())
         })
