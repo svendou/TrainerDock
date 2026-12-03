@@ -668,7 +668,7 @@ table.data-table tr { transition: background .12s; }
 .topbar-global { gap: 2px; }
 .source-status { padding: 0 6px; border: 0; background: transparent; }
 .topbar-global .icon-btn { width: 30px; height: 30px; flex-basis: 30px; border-color: transparent; background: transparent; }
-.topbar-global .icon-btn:hover { border-color: var(--border); background: var(--bg-card-hover); }
+.topbar-global .icon-btn:hover, #refresh-menu[aria-expanded="true"] { border-color: var(--border); background: var(--bg-card-hover); }
 .window-controls { display: flex; flex: none; align-self: stretch; }
 .window-controls button { width: 40px; display: grid; place-items: center; color: var(--text-secondary); }
 .window-controls button:hover { background: var(--bg-card-hover); color: var(--text-primary); }
