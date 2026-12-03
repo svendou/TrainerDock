@@ -95,7 +95,7 @@ const icons = {
   shieldCheck: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>',
   alert: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   hash: '<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>',
-  more: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>',
+  external: '<path d="M13 5H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/><path d="M14 10l7-7m-5 0h5v5"/>',
   x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
   box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
   search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
@@ -230,9 +230,14 @@ function searchTerms(query) {
   return [contained?.english || local?.[0] || query];
 }
 
-function toggleFavorite(id) {
-  if (favorites.has(id)) favorites.delete(id);
-  else favorites.add(id);
+async function toggleFavorite(trainer) {
+  if (favorites.has(trainer.id)) {
+    if ($("modal-backdrop").classList.contains("open")) return;
+    if (!(await confirmDialog("取消收藏", "要取消收藏「" + labelFor(trainer) + "」吗？", "取消收藏", false, "保留收藏"))) return;
+    favorites.delete(trainer.id);
+  } else {
+    favorites.add(trainer.id);
+  }
   saveMetadata();
   render();
   if (selection) renderDetails();
@@ -574,7 +579,7 @@ function openTrainerMenu(event, trainer) {
   const files = localFiles(trainer.id);
   const items = [
     { label: "查看详情", action: () => openDetails(trainer) },
-    { label: favorites.has(trainer.id) ? "取消收藏" : "加入收藏", action: () => toggleFavorite(trainer.id) },
+    { label: favorites.has(trainer.id) ? "取消收藏" : "加入收藏", action: () => toggleFavorite(trainer) },
     "-"
   ];
   if (files.length) {
@@ -648,7 +653,7 @@ function trainerCard(trainer) {
   const star = h("button", { class: "star-btn" + (fav ? " starred" : ""), "aria-label": fav ? "取消收藏" : "收藏", title: fav ? "取消收藏" : "收藏" }, fav ? "★" : "☆");
   star.addEventListener("click", (event) => {
     event.stopPropagation();
-    toggleFavorite(trainer.id);
+    void toggleFavorite(trainer);
   });
   const tags = h("div", "badges-row");
   if (statusLabel !== "待下载") tags.append(h("span", "tag " + statusClass, statusLabel));
@@ -1515,15 +1520,21 @@ function trainerPanelTab(current, file) {
     feedback);
 }
 
-function detailFileCard(trainer, file, version) {
+function detailVersionHeading(name, date, size, isLatest) {
+  return h("div", null,
+    h("strong", null, name),
+    isLatest ? h("span", "tag tag-neutral detail-version-latest", "最新版") : null,
+    h("div", "detail-version-meta muted", [date, size].filter(Boolean).join(" · ")));
+}
+
+function detailFileCard(trainer, file, version, isLatest = false) {
   const hash = h("div", "mono muted file-hash");
   const result = verified.get(trainer.id + ":" + file.key);
   if (result) hash.textContent = result.sha256;
   const runningNow = isRunning(file);
   return h("div", "file-card",
     h("div", "detail-file-header",
-      h("div", null, h("strong", null, file.name),
-        h("div", "detail-version-meta muted", [version?.date, fmtBytes(file.size)].filter(Boolean).join(" · "))),
+      detailVersionHeading(file.name, version?.date, fmtBytes(file.size), isLatest),
       h("span", "tag " + (runningNow ? "tag-green" : "tag-neutral"), runningNow ? "运行中" : "已下载")),
     hash,
     h("div", "row-actions",
@@ -1590,25 +1601,29 @@ function filesTab(current) {
   const { trainer, history, historyError } = current;
   const files = localFiles(trainer.id);
   const latest = latestVersions.get(trainer.id);
-  const latestFiles = latest ? files.filter((file) => file.key === latest.key) : files.slice(0, 1);
-  const olderFiles = files.filter((file) => !latestFiles.includes(file));
+  const versions = latest ? [latest, ...(history || [])] : (history || []);
+  const transfer = transfers.get(trainer.id);
+  const busy = transfer?.status === "active" || transfer?.status === "queued";
   const listed = new Set();
-  const rows = (history || []).flatMap((version) => {
+  const rows = versions.flatMap((version) => {
     if (listed.has(version.key)) return [];
     listed.add(version.key);
-    const downloaded = olderFiles.filter((file) => file.key === version.key);
-    return downloaded.length ? downloaded.map((file) => detailFileCard(trainer, file, version))
-      : [h("div", "file-card history-version",
-        h("div", null, h("strong", null, version.name),
-          h("div", "detail-version-meta muted", [version.date, version.size].filter(Boolean).join(" · "))),
-        h("span", "tag tag-neutral", "未下载"))];
+    const isLatest = version.key === latest?.key;
+    const downloaded = files.filter((file) => file.key === version.key);
+    if (downloaded.length) return downloaded.map((file) => detailFileCard(trainer, file, version, isLatest));
+
+    const transferring = busy && (transfer.key ?? latest?.key) === version.key;
+    const label = transferring ? (transfer.status === "queued" ? "排队中" : "下载中") : "下载";
+    const download = button(label, () => enqueueDownload(trainer, version.key), isLatest ? "primary" : "secondary", "download");
+    download.disabled = busy;
+    download.setAttribute("aria-label", label + " " + version.name);
+    return [h("div", "file-card detail-file-header",
+      detailVersionHeading(version.name, version.date, version.size, isLatest), download)];
   });
-  rows.push(...olderFiles.filter((file) => !listed.has(file.key)).map((file) => detailFileCard(trainer, file)));
-  const historyStatus = historyError ? "历史版本暂时无法读取。" : history ? "暂无历史版本。" : "正在读取历史版本…";
-  return h("div", null,
-    latestFiles.map((file) => detailFileCard(trainer, file)),
-    h("section", "detail-history",
-      rows, rows.length && !historyError ? null : h("p", "muted", historyStatus)));
+  rows.push(...files.filter((file) => !listed.has(file.key)).map((file) => detailFileCard(trainer, file)));
+  const message = historyError ? "暂时无法读取官网的下载列表。" : history ? "官网暂无可下载的独立版本。" : "正在读取下载列表…";
+  return h("section", "detail-downloads", rows,
+    !rows.length || historyError ? h("p", { class: "muted", role: "status" }, message) : null);
 }
 
 function renderDetails() {
@@ -1618,9 +1633,13 @@ function renderDetails() {
   const [statusLabel, statusClass] = statusOf(trainer.id);
   const fav = favorites.has(trainer.id);
   const art = cover(trainer);
+  const favorite = iconButton("star", "收藏", () => toggleFavorite(trainer), "secondary");
+  favorite.title = fav ? "取消收藏" : "收藏";
+  favorite.classList.add("drawer-favorite");
+  favorite.setAttribute("aria-pressed", String(fav));
   const heroActions = h("div", "drawer-hero-actions",
-    iconButton("star", fav ? "取消收藏" : "收藏", () => toggleFavorite(trainer.id), "secondary"),
-    iconButton("more", "更多操作", (event) => openTrainerMenu(event, trainer), "secondary"),
+    favorite,
+    iconButton("external", "打开官网原帖", () => invoke("open_source", { id: trainer.id }), "secondary"),
     iconButton("x", inline ? "返回" + pages[view][0] + " (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
   art.style.position = "relative";
   const hero = h("div", "drawer-hero", art, heroActions);
@@ -1630,11 +1649,11 @@ function renderDetails() {
       trainer.gameVersion ? h("span", "tag tag-neutral", "游戏 " + trainer.gameVersion) : null,
       trainer.updated ? h("span", "tag tag-neutral", "更新 " + trainer.updated) : null,
       (trainer.platforms || []).map((name) => h("span", "tag tag-neutral", name)))),
-    h("div", "row-actions", detailActions(selection, file), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
+    h("div", "row-actions", detailActions(selection, file)));
   const optionCount = selection.options?.length || trainer.options;
   const sections = [["options", "功能", optionCount]];
   if (selection.panel && (selection.panel.session || localFiles(trainer.id).length || tab === "panel")) sections.push(["panel", "控制面板"]);
-  sections.push(["files", "历史版本"]);
+  sections.push(["files", "下载"]);
   const tabs = h("div", { class: "drawer-tabs", role: "group", "aria-label": "详情内容" }, sections.map(([key, label, count]) => {
     const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key), "data-detail-tab": key },
       label, count ? h("span", "drawer-tab-count", String(count)) : null);
@@ -1653,11 +1672,14 @@ function renderDetails() {
     body.append(activeTab ? trainerPanelTab(selection, file) : filesTab(selection));
   }
   drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
+  const focusedFavorite = drawer.contains(document.activeElement) && document.activeElement.classList.contains("drawer-favorite");
   const focusedTab = drawer.contains(document.activeElement) && document.activeElement.dataset.detailTab;
   const focusedShortcut = activeTab && drawer.contains(document.activeElement)
     ? document.activeElement.getAttribute("aria-label") : null;
   drawer.replaceChildren(hero, title, tabs, body);
-  if (focusedTab) {
+  if (focusedFavorite) {
+    favorite.focus({ preventScroll: true });
+  } else if (focusedTab) {
     tabs.querySelector(`[data-detail-tab="${tab}"]`)?.focus({ preventScroll: true });
   } else if (focusedShortcut) {
     [...body.querySelectorAll("button[aria-label]")].find((node) => node.getAttribute("aria-label") === focusedShortcut)?.focus({ preventScroll: true });
