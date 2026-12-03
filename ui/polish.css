@@ -554,6 +554,9 @@ table.data-table tr { transition: background .12s; }
 .drawer-section > h3 { margin: 0 0 8px; font-size: 13px; }
 .drawer-hero .cover-wrap { aspect-ratio: 2.6; max-height: clamp(76px, 26dvh, 220px); }
 .drawer-hero .cover-wrap::after { background: linear-gradient(180deg, transparent 35%, var(--bg-panel)); }
+.drawer-hero-actions { position: absolute; top: 12px; right: 12px; z-index: 3; display: flex; gap: 8px; }
+.drawer-hero-actions .btn-icon { width: 34px; height: 34px; border-radius: 50%; }
+.drawer-hero-actions .btn-icon svg { width: 16px; height: 16px; }
 .drawer { container: detail / inline-size; }
 .main-area > .drawer-inline {
   flex: 1;

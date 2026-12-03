@@ -1563,7 +1563,7 @@ function renderDetails() {
   const [statusLabel, statusClass] = statusOf(trainer.id);
   const fav = favorites.has(trainer.id);
   const art = cover(trainer);
-  const heroActions = h("div", { style: "display:flex;gap:6px;position:absolute;top:10px;right:10px;z-index:3" },
+  const heroActions = h("div", "drawer-hero-actions",
     iconButton("star", fav ? "取消收藏" : "收藏", () => toggleFavorite(trainer.id), "secondary"),
     iconButton("more", "更多操作", (event) => openTrainerMenu(event, trainer), "secondary"),
     iconButton("x", inline ? "返回修改器库 (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
