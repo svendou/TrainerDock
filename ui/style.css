@@ -348,33 +348,6 @@
       padding: 20px 22px 28px;
     }
 
-    /* Official Site Sync Hero Banner */
-    .hero-banner {
-      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(99, 102, 241, 0.08));
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-lg);
-      padding: 16px 20px;
-      margin-bottom: 18px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
-    }
-    .hero-title {
-      font-size: 16px;
-      font-weight: 700;
-      margin: 0 0 4px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .hero-sub {
-      color: var(--text-secondary);
-      font-size: 12.5px;
-      margin: 0;
-    }
-
     /* Filter Toolbar */
     .toolbar {
       display: flex;

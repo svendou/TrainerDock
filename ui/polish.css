@@ -205,15 +205,6 @@ body.theme-light .btn-success { color: #fff; }
 .seg button:hover { color: var(--text-primary); }
 .seg button.active { background: var(--bg-elevated); color: var(--text-primary); box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-strong); }
 
-/* ---------- Hero ---------- */
-.hero-banner {
-  padding: 18px 22px;
-  border: 1px solid var(--border);
-  border-radius: 16px;
-  background: var(--bg-panel);
-}
-.hero-title { font-size: 17px; }
-
 /* ---------- Filters ---------- */
 .filter-pill { border-radius: 8px; padding: 5px 11px; background: var(--bg-panel); }
 .filter-pill .count { margin-left: 4px; font-variant-numeric: tabular-nums; }
@@ -828,8 +819,6 @@ table.data-table tr { transition: background .12s; }
 }
 @container main (max-width: 700px) {
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .hero-banner { flex-wrap: wrap; }
-  .hero-banner > div:first-child { flex: 1 1 240px; min-width: 0; }
 }
 @container main (max-width: 420px) {
   .dl-item, .missing-row, .cmd-line { flex-wrap: wrap; }

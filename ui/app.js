@@ -7,7 +7,7 @@ const pages = {
   catalog: ["发现", "FLiNG 最近更新的修改器"],
   library: ["库", "已下载的修改器与匹配到的本机游戏"],
   downloads: ["下载", "下载队列与已保存的文件"],
-  security: ["安全与防误报", "Defender 排除项、文件完整性与误删检测"],
+  security: ["安全与防误报"],
   settings: ["设置"]
 };
 const tabOrder = ["catalog", "library", "downloads", "security", "settings"];
@@ -376,7 +376,6 @@ function openAbout() {
     brand: true,
     body: h("p", "about-description", "FLiNG Trainer 的第三方客户端，仅限单机或离线游戏使用。修改器版权归原作者所有。"),
     footer: [
-      button("快捷键", openHelp, "ghost"),
       button("FLiNG 官网", () => invoke("open_home"), "secondary", "folder"),
       button("检查应用更新", () => { closeModal(); return checkForAppUpdate(true); }, "primary", "refresh")
     ]
@@ -428,17 +427,6 @@ function render() {
     security: renderSecurity,
     settings: renderSettings
   }[view]());
-}
-
-function heading(title, description, ...actions) {
-  const banner = el("header", "hero-banner");
-  const info = el("div");
-  info.append(el("h1", "hero-title", title));
-  if (description) info.append(el("p", "hero-sub", description));
-  const controls = el("div", "row-actions");
-  controls.append(...actions);
-  banner.append(info, controls);
-  return banner;
 }
 
 function empty(message, ...actions) {
@@ -1136,8 +1124,7 @@ async function refreshSecurity() {
 }
 
 function renderSecurity() {
-  const section = el("section");
-  section.append(heading(pages.security[0], pages.security[1], button("重新检测", refreshSecurity, "secondary", "refresh")));
+  const section = h("section", { "aria-label": pages.security[0] });
   const dir = prefs?.downloadDirectory || defender?.directory || "";
   const d = defender?.directory === dir ? defender : null;
   const excluded = d?.excluded;
@@ -1165,8 +1152,7 @@ function renderSecurity() {
         h("div", "cmd-line", h("span", null, command),
           button("复制", () => navigator.clipboard.writeText(command).then(() => notify("已复制 PowerShell 命令。", "success")), "secondary", "copy"))) : null)));
   section.append(h("div", "stats-grid security-stats",
-    statCard("alert", missing.length ? "red" : "green", "疑似被隔离", missing.length),
-    statCard("hash", "purple", "已记录校验值", Object.values(filesByGame).flat().length)));
+    statCard("alert", missing.length ? "red" : "green", "疑似被隔离", missing.length)));
   if (missing.length) {
     const rows = missing.map((entry) => {
       const trainer = metadata.get(entry.id) || { id: entry.id, title: entry.name };
@@ -1177,27 +1163,6 @@ function renderSecurity() {
     section.append(h("div", "alert-box alert-danger", icon("alert", 18), h("div", null, h("strong", null, "有 " + missing.length + " 个修改器的文件已不在原位置。"), " 这通常是杀毒软件把修改器当作风险文件隔离或删除了。先把下载目录加入排除项，再重新下载。")));
     section.append(h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "需要处理的文件")), rows));
   }
-  const files = Object.entries(filesByGame).flatMap(([id, list]) => list.map((file) => ({ trainer: metadata.get(Number(id)), file }))).filter((entry) => entry.trainer);
-  const verifyRows = files.map(({ trainer, file }) => {
-    const result = verified.get(trainer.id + ":" + file.key);
-    const state = !result ? h("span", "muted", "未校验")
-      : result.matches === false ? h("span", "hash-bad", "✕ 与下载时不一致，文件可能被改动")
-        : result.matches === true ? h("span", "hash-ok", "✓ 与下载时记录一致") : h("span", "muted", "无下载记录（旧版本下载）");
-    return h("div", "missing-row",
-      h("div", { style: "min-width:0" }, h("strong", null, labelFor(trainer)), h("div", { class: "mono muted file-hash", style: "font-size:11px" }, result?.sha256 || file.name), state),
-      button("校验", async () => {
-        verified.set(trainer.id + ":" + file.key, await invoke("verify_local", fileArgs(trainer.id, file)));
-        render();
-      }, "secondary", "hash"));
-  });
-  section.append(h("div", "panel-box",
-    h("div", "panel-header", h("h3", "panel-title", h("span", "pt-icon", icon("hash")), "文件完整性（SHA-256）"),
-      files.length ? button("校验全部", async () => {
-        for (const { trainer, file } of files) verified.set(trainer.id + ":" + file.key, await invoke("verify_local", fileArgs(trainer.id, file)));
-        render();
-        notify("校验完成。", "success");
-      }, "primary") : null),
-    verifyRows.length ? verifyRows : h("div", { class: "muted", style: "padding:22px;text-align:center" }, "还没有已下载的修改器。")));
   const step = (n, text) => h("div", "step-item", h("span", "step-num", n), h("div", null, text));
   section.append(h("div", "two-col",
     h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "被误删后如何恢复")), h("div", "step-list",
