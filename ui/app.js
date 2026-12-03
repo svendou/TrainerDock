@@ -1551,7 +1551,7 @@ function trainerPanelTab(current, file) {
   const rows = shortcuts.map(({ label, key, checked, enabled, value }) => {
     const name = translatedOptions.get(label) || label;
     if (enabled !== undefined) {
-      return trainerNativeControl(current, { name, key, label, checked, enabled, value }, feedback);
+      return trainerNativeControl(current, { name, key, label, checked, enabled, value });
     }
     const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
     const action = isToggle ? "切换" : "执行";
@@ -1579,25 +1579,30 @@ function trainerPanelTab(current, file) {
     h("ul", "trainer-shortcuts", rows));
 }
 
-function trainerNativeControl(current, { name, key, label, checked, enabled, value }, feedback) {
+function trainerNativeControl(current, { name, key, label, checked, enabled, value }) {
   const field = JSON.stringify([key, label]);
   const drafts = current.panelDrafts ??= new Map();
+  const pending = current.panelControlsPending ??= new Set();
+  const isSwitch = checked !== null;
   const controls = h("div", "trainer-native-actions");
   const send = async (changes) => {
-    if (current.panelControlPending) return;
-    current.panelControlPending = true;
+    if (!enabled || pending.has(field)) return;
+    pending.add(field);
     for (const node of controls.querySelectorAll("button")) node.disabled = true;
     try {
       await invoke("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
-      if (changes.value !== undefined) drafts.delete(field);
-      current.panelFeedback = changes.value !== undefined ? "已应用 " + name + "。" : "";
+      if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
+      current.panelFeedback = !isSwitch && changes.value !== undefined ? "已应用 " + name + "。" : "";
     } catch (error) {
       current.panelFeedback = String(error);
     } finally {
-      current.panelControlPending = false;
-      feedback.textContent = current.panelFeedback;
+      pending.delete(field);
       for (const node of controls.querySelectorAll("button")) node.disabled = !enabled;
-      if (selection === current) await refreshTrainerPanel(current);
+      if (selection === current) {
+        const liveFeedback = document.querySelector(".trainer-panel-feedback");
+        if (liveFeedback) liveFeedback.textContent = current.panelFeedback;
+        await refreshTrainerPanel(current);
+      }
     }
   };
   if (value !== null) {
@@ -1607,18 +1612,37 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     });
     input.value = drafts.get(field) ?? value;
     input.disabled = !enabled;
-    input.oninput = () => drafts.set(field, input.value);
+    input.oninput = () => {
+      if (input.value === value) drafts.delete(field);
+      else drafts.set(field, input.value);
+    };
     const form = h("form", "trainer-value-editor", input);
-    const apply = h("button", { class: "btn btn-secondary btn-sm", type: "submit", disabled: !enabled, "aria-label": "应用 " + name }, "应用");
-    form.append(apply);
     form.onsubmit = (event) => {
       event.preventDefault();
-      void send({ value: input.value });
+      if (!isSwitch || drafts.has(field)) void send({ value: input.value });
     };
+    if (isSwitch) {
+      input.onkeydown = (event) => {
+        if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        form.requestSubmit();
+      };
+      controls.addEventListener("focusout", (event) => {
+        if (!controls.contains(event.relatedTarget) && drafts.has(field)) {
+          void send({ value: drafts.get(field) });
+        }
+      });
+    } else {
+      form.append(h("button", { class: "btn btn-secondary btn-sm", type: "submit", disabled: !enabled, "aria-label": "应用 " + name }, "应用"));
+    }
     controls.append(form);
   }
-  if (checked !== null) {
-    const toggle = button(h("span", { class: "trainer-switch-track", "aria-hidden": "true" }), () => send({ checked: !checked }));
+  if (isSwitch) {
+    const toggle = button(h("span", { class: "trainer-switch-track", "aria-hidden": "true" }), () => {
+      const changes = { checked: !checked };
+      if (!checked && drafts.has(field)) changes.value = drafts.get(field);
+      return send(changes);
+    });
     toggle.classList.add("trainer-switch");
     toggle.setAttribute("role", "switch");
     toggle.setAttribute("aria-checked", String(checked));
