@@ -597,24 +597,23 @@ table.data-table tr { transition: background .12s; }
 .drawer-title > div:first-child { flex: 1 1 220px; overflow-wrap: anywhere; }
 .drawer-body { min-height: 0; }
 .drawer-tabs { flex-wrap: wrap; }
+.drawer-tab-count { margin-inline-start: 6px; color: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .drawer-title h2 { margin: 0 0 4px; font-size: 18px; }
 .file-card { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-input); padding: 12px; margin-bottom: 10px; }
 .file-card .row-actions { justify-content: flex-start; margin-top: 10px; }
-.detail-history:not(:first-child) { margin-top: 18px; }
-.detail-history-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
-.detail-history h3 { margin: 0; font-size: 13px; }
 .detail-history p { margin: 0; }
-#detail-options { margin-bottom: 12px; }
 .detail-options-list {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
-  gap: 0 16px; margin: 0; padding: 6px 12px; list-style: none;
-  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-input);
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  gap: 10px; margin: 0; padding: 0; list-style: none;
 }
-.detail-options-list li { display: flex; align-items: baseline; gap: 10px; padding: 6px 0; overflow-wrap: anywhere; }
-.detail-options-list kbd { min-width: 84px; flex-shrink: 0; white-space: nowrap; }
-.detail-history .detail-translation-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; font-size: 12px; }
+.detail-options-list li {
+  display: grid; grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); align-items: center;
+  gap: 12px; padding: 11px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-input); overflow-wrap: anywhere;
+}
+.detail-options-list kbd { justify-self: start; color: var(--text-secondary); }
+.detail-translation-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; font-size: 12px; }
 .history-version, .detail-file-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-.history-version { padding: 10px 12px; border-bottom: 1px solid var(--border); }
 :is(.history-version, .detail-file-header) > div { min-width: 0; overflow-wrap: anywhere; }
 :is(.history-version, .detail-file-header) .tag { flex-shrink: 0; }
 .detail-version-meta { font-size: 11.5px; }

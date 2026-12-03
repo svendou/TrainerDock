@@ -1324,7 +1324,7 @@ function setTheme(light) {
 
 /* ----------------------------------------------------------------- details */
 
-async function openDetails(trainer, trigger, tab = "files", panelFile = null, panel = null) {
+async function openDetails(trainer, trigger, tab = "options", panelFile = null, panel = null) {
   closeMenu();
   const inline = view === "catalog" || view === "library";
   const content = $("main-content");
@@ -1365,7 +1365,7 @@ async function loadDetails(current) {
   }
   if (selection === current) {
     renderDetails();
-    if (current.optionsOpen && !current.translationAttempted) void translateOptions(current);
+    if (current.tab === "options" && !current.translationAttempted) void translateOptions(current);
   }
 }
 
@@ -1395,10 +1395,13 @@ function closeDetails(restoreFocus = true) {
 }
 
 function setDrawerTab(tab) {
-  selection.tab = tab;
+  const current = selection;
+  if (current.tab === tab) return;
+  current.tab = tab;
   $("detail-drawer").querySelector(".drawer-body").scrollTop = 0;
-  if (tab === "panel") void refreshTrainerPanel(selection);
   renderDetails();
+  if (tab === "panel") void refreshTrainerPanel(current);
+  if (tab === "options" && !current.translationAttempted) void translateOptions(current);
 }
 
 async function refreshTrainerPanel(current) {
@@ -1595,32 +1598,16 @@ function filesTab(current) {
     listed.add(version.key);
     const downloaded = olderFiles.filter((file) => file.key === version.key);
     return downloaded.length ? downloaded.map((file) => detailFileCard(trainer, file, version))
-      : [h("div", "history-version",
+      : [h("div", "file-card history-version",
         h("div", null, h("strong", null, version.name),
           h("div", "detail-version-meta muted", [version.date, version.size].filter(Boolean).join(" · "))),
         h("span", "tag tag-neutral", "未下载"))];
   });
   rows.push(...olderFiles.filter((file) => !listed.has(file.key)).map((file) => detailFileCard(trainer, file)));
   const historyStatus = historyError ? "历史版本暂时无法读取。" : history ? "暂无历史版本。" : "正在读取历史版本…";
-  const options = current.options || [];
-  const optionCount = options.length || trainer.options;
-  const optionsList = optionCount ? h("div", { id: "detail-options", hidden: !current.optionsOpen }) : null;
-  if (optionsList) renderOptionList(optionsList, current);
-  const optionsToggle = optionCount ? button(optionCount + " 项功能", () => {
-    current.optionsOpen = !current.optionsOpen;
-    optionsList.hidden = !current.optionsOpen;
-    optionsToggle.setAttribute("aria-expanded", String(current.optionsOpen));
-    if (current.optionsOpen && !current.translationAttempted) return translateOptions(current);
-  }, "secondary") : null;
-  if (optionsToggle) {
-    optionsToggle.setAttribute("aria-expanded", String(Boolean(current.optionsOpen)));
-    optionsToggle.setAttribute("aria-controls", "detail-options");
-  }
   return h("div", null,
     latestFiles.map((file) => detailFileCard(trainer, file)),
     h("section", "detail-history",
-      h("div", "detail-history-heading", h("h3", null, "历史版本"), optionsToggle),
-      optionsList,
       rows, rows.length && !historyError ? null : h("p", "muted", historyStatus)));
 }
 
@@ -1644,22 +1631,35 @@ function renderDetails() {
       trainer.updated ? h("span", "tag tag-neutral", "更新 " + trainer.updated) : null,
       (trainer.platforms || []).map((name) => h("span", "tag tag-neutral", name)))),
     h("div", "row-actions", detailActions(selection, file), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
-  const sections = [["files", "详情"]];
+  const optionCount = selection.options?.length || trainer.options;
+  const sections = [["options", "功能", optionCount]];
   if (selection.panel && (selection.panel.session || localFiles(trainer.id).length || tab === "panel")) sections.push(["panel", "控制面板"]);
-  const tabs = sections.length > 1 ? h("div", "drawer-tabs", sections.map(([key, label]) => {
-    const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key) }, label);
+  sections.push(["files", "历史版本"]);
+  const tabs = h("div", { class: "drawer-tabs", role: "group", "aria-label": "详情内容" }, sections.map(([key, label, count]) => {
+    const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key), "data-detail-tab": key },
+      label, count ? h("span", "drawer-tab-count", String(count)) : null);
     node.addEventListener("click", () => setDrawerTab(key));
     return node;
-  })) : null;
+  }));
   const drawer = $("detail-drawer");
   const activeTab = tab === "panel" && selection.panel;
   const scroll = drawer.querySelector(".drawer-body")?.scrollTop ?? 0;
-  const body = h("div", "drawer-body", activeTab ? trainerPanelTab(selection, file) : filesTab(selection));
+  const body = h("div", "drawer-body");
+  if (tab === "options") {
+    const options = h("section", { id: "detail-options", "aria-label": "功能与快捷键" });
+    renderOptionList(options, selection);
+    body.append(options);
+  } else {
+    body.append(activeTab ? trainerPanelTab(selection, file) : filesTab(selection));
+  }
   drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
+  const focusedTab = drawer.contains(document.activeElement) && document.activeElement.dataset.detailTab;
   const focusedShortcut = activeTab && drawer.contains(document.activeElement)
     ? document.activeElement.getAttribute("aria-label") : null;
-  drawer.replaceChildren(hero, title, ...(tabs ? [tabs] : []), body);
-  if (focusedShortcut) {
+  drawer.replaceChildren(hero, title, tabs, body);
+  if (focusedTab) {
+    tabs.querySelector(`[data-detail-tab="${tab}"]`)?.focus({ preventScroll: true });
+  } else if (focusedShortcut) {
     [...body.querySelectorAll("button[aria-label]")].find((node) => node.getAttribute("aria-label") === focusedShortcut)?.focus({ preventScroll: true });
   }
   body.scrollTop = scroll;
