@@ -401,6 +401,7 @@ function switchView(next) {
   closeMenu();
   closeNotifications();
   $("page-title").textContent = pages[next][0];
+  $("page-heading").hidden = next === "catalog";
   $("main-content").scrollTop = 0;
   render();
   if (next === "library" && !scanAttempted) void scanGames();
