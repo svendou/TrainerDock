@@ -303,7 +303,6 @@ table.data-table tr { transition: background .12s; }
 }
 .stat-icon svg { width: 18px; height: 18px; }
 .stat-value { font-size: 22px; line-height: 1.15; }
-.stat-sub { font-size: 11px; color: var(--text-muted); }
 
 /* ---------- Progress / Terminal ---------- */
 .progress-track { height: 6px; border: none; }
@@ -703,8 +702,13 @@ table.data-table tr { transition: background .12s; }
 .app-update-detail .app-update-hint { margin-top: 6px; }
 .close-choice { display: grid; gap: 14px; }
 .close-choice p { margin: 0; }
-.close-remember { display: flex; gap: 8px; align-items: center; cursor: pointer; }
-.close-remember input { accent-color: var(--accent); }
+.close-remember {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding-top: 12px; border-top: 1px solid var(--border);
+}
+.close-remember > label:first-child { cursor: pointer; }
+.close-remember input:checked + .slider::before { background: var(--accent-ink); }
+.close-remember input:disabled + .slider { opacity: .55; cursor: not-allowed; }
 .app-update-track {
   position: relative; overflow: hidden; border-radius: 999px;
   background: var(--bg-input); border: 1px solid var(--border-strong);
@@ -848,6 +852,7 @@ table.data-table tr { transition: background .12s; }
 .defender-status-item { display: inline-flex; align-items: center; gap: 8px; }
 .defender-directory { padding-top: 12px; border-top: 1px solid var(--border); justify-content: space-between; }
 .defender-directory > div { min-width: 0; overflow-wrap: anywhere; }
+.defender-directory > .row-actions { margin-inline-start: auto; }
 .defender-directory .mono { margin-top: 3px; font-size: 12px; }
 .defender-command > summary { color: var(--text-secondary); cursor: pointer; }
 .defender-command > .cmd-line { margin-top: 8px; }

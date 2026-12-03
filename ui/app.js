@@ -418,13 +418,12 @@ function empty(message, ...actions) {
   return box;
 }
 
-function statCard(ico, color, label, value, sub) {
+function statCard(ico, color, label, value) {
   return h("div", "stat-card",
     h("div", { class: "stat-icon", style: `background:var(--${color}-soft);color:var(--${color})` }, icon(ico, 18)),
     h("div", { style: "min-width:0" },
       h("div", "stat-label", label),
-      h("div", { class: "stat-value", style: `color:var(--${color})` }, value),
-      sub ? h("div", "stat-sub", sub) : null));
+      h("div", { class: "stat-value", style: `color:var(--${color})` }, value)));
 }
 
 function filters(options, selected, set) {
@@ -1110,13 +1109,13 @@ async function refreshSecurity() {
 function renderSecurity() {
   const section = el("section");
   section.append(heading(pages.security[0], pages.security[1], button("重新检测", refreshSecurity, "secondary", "refresh")));
-  const d = defender;
+  const dir = prefs?.downloadDirectory || defender?.directory || "";
+  const d = defender?.directory === dir ? defender : null;
   const excluded = d?.excluded;
   const protection = !d ? "检测中" : !d.available ? "未检测到" : d.realtime ? "已开启" : d.realtime === false ? "已关闭" : "状态未知";
   const exclusion = !d ? "检测中" : !d.available ? "不可用" : excluded === true ? "已添加" : excluded === false ? "未添加" : "需授权检测";
   const status = (label, value, color) => h("div", "defender-status-item",
     h("span", "muted", label), h("span", "tag tag-" + color, value));
-  const dir = d?.directory || prefs?.downloadDirectory || "";
   const command = d?.command || (dir ? `Add-MpPreference -ExclusionPath '${dir.replace(/'/g, "''")}'` : "");
   const exclude = button("添加下载目录排除项", async () => {
     defender = await invoke("defender_exclude");
@@ -1131,13 +1130,14 @@ function renderSecurity() {
         status("实时保护", protection, d?.realtime === true ? "green" : d?.realtime === false ? "red" : "neutral"),
         status("下载目录排除项", exclusion, excluded === true ? "green" : excluded === false ? "amber" : "neutral")),
       dir ? h("div", "defender-directory", h("div", null, h("div", "muted", "下载目录"), h("div", "mono", dir)),
-        excluded !== true ? exclude : null) : null,
+        h("div", "row-actions", excluded !== true ? exclude : null,
+          button("更改目录", () => changeDownloadDirectory(), "secondary", "folder"))) : null,
       command && excluded !== true ? h("details", "defender-command", h("summary", null, "查看手动添加命令"),
         h("div", "cmd-line", h("span", null, command),
           button("复制", () => navigator.clipboard.writeText(command).then(() => notify("已复制 PowerShell 命令。", "success")), "secondary", "copy"))) : null)));
   section.append(h("div", "stats-grid security-stats",
-    statCard("alert", missing.length ? "red" : "green", "疑似被隔离", missing.length, missing.length ? "已下载的文件不见了" : "文件都在"),
-    statCard("hash", "purple", "已记录校验值", Object.values(filesByGame).flat().length, "下载时自动记录 SHA-256")));
+    statCard("alert", missing.length ? "red" : "green", "疑似被隔离", missing.length),
+    statCard("hash", "purple", "已记录校验值", Object.values(filesByGame).flat().length)));
   if (missing.length) {
     const rows = missing.map((entry) => {
       const trainer = metadata.get(entry.id) || { id: entry.id, title: entry.name };
@@ -1202,6 +1202,10 @@ function settingsRow(title, description, ...controls) {
     h("div", "setting-controls", controls));
 }
 
+function switchControl(input) {
+  return h("label", "switch", input, h("span", "slider"));
+}
+
 function toggle(checked, label, onChange) {
   const input = h("input", { type: "checkbox", "aria-label": label });
   input.checked = checked;
@@ -1213,7 +1217,7 @@ function toggle(checked, label, onChange) {
       notify(String(error), "error");
     }
   });
-  return h("label", "switch", input, h("span", "slider"));
+  return switchControl(input);
 }
 
 function selectControl(value, options, onChange, label) {
@@ -1221,6 +1225,16 @@ function selectControl(value, options, onChange, label) {
   select.value = String(value);
   select.addEventListener("change", () => Promise.resolve(onChange(select.value)).catch((error) => notify(String(error), "error")));
   return select;
+}
+
+async function changeDownloadDirectory(reset = false) {
+  const previous = prefs?.downloadDirectory;
+  prefs = await invoke("choose_directory", { reset });
+  if (prefs.downloadDirectory === previous) return;
+  defender = null;
+  render();
+  await refreshSecurity();
+  if (view !== "security") render();
 }
 
 function renderSettings() {
@@ -1250,8 +1264,8 @@ function renderSettings() {
       settingsRow("收到更新通知", "检测到已下载的修改器有新版本时，在通知中心提醒。", toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
     panel("下载与网络", "download",
       settingsRow("下载目录", prefs.downloadDirectory,
-        button("选择目录", async () => { prefs = await invoke("choose_directory", { reset: false }); await refreshLibrary(); render(); }),
-        button("恢复默认", async () => { prefs = await invoke("choose_directory", { reset: true }); await refreshLibrary(); render(); }, "ghost"),
+        button("选择目录", () => changeDownloadDirectory()),
+        button("恢复默认", () => changeDownloadDirectory(true), "ghost"),
         button("打开", () => invoke("open_downloads"), "ghost", "folder")),
       settingsRow("同时下载数", "超过的任务会自动排队。", selectControl(options.maxConcurrent, [1, 2, 3, 4, 5].map((n) => [n, n + " 个"]), (value) => saveOptions({ maxConcurrent: Number(value) }), "同时下载数")),
       settingsRow("下载后自动解压 ZIP", "ZIP 解压到同一版本目录，方便直接启动。", toggle(options.autoExtract, "自动解压", (value) => saveOptions({ autoExtract: value }))),
@@ -1670,7 +1684,7 @@ if (appWindow) {
       await appWindow.minimize().catch(windowError);
       return;
     }
-    const remember = h("input", { type: "checkbox", disabled: !prefs });
+    const remember = h("input", { id: "remember-close-choice", type: "checkbox", role: "switch", disabled: !prefs });
     const choose = async (choice) => {
       const modal = $("modal");
       const dismiss = modal.querySelector(".modal-close");
@@ -1694,7 +1708,7 @@ if (appWindow) {
       brand: true,
       body: h("div", "close-choice",
         h("p", "muted", "最小化后，TrainerDock 会留在任务栏，下载任务可以继续。"),
-        h("label", "close-remember", remember, "记住我的选择")),
+        h("div", "close-remember", h("label", { for: remember.id }, "记住我的选择"), switchControl(remember))),
       footer: [quit, minimize]
     });
   }).catch(windowError);
