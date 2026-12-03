@@ -33,7 +33,6 @@ let defender = null;
 let catalog = { trainers: [], page: 1, hasNext: false, loading: false };
 let localGames = [];
 let localError = "";
-let scanSummary = "";
 let view = "catalog";
 let catalogFilter = "all";
 let libraryFilter = "all";
@@ -378,8 +377,6 @@ function switchView(next) {
   closeDetails(false);
   closeMenu();
   closeNotifications();
-  $("page-title").textContent = pages[next][0];
-  $("page-heading").hidden = next === "catalog";
   $("main-content").scrollTop = 0;
   render();
   if (next === "library" && !scanAttempted) void scanGames();
@@ -806,12 +803,10 @@ function launchButton(trainer, file) {
   return button("启动", () => launchFile(trainer, file), "primary", "play");
 }
 
-async function scanGames() {
+async function scanGames(manual = false) {
   if (scanning) return scanning;
   scanAttempted = true;
   scanning = (async () => {
-    scanSummary = "正在读取本机游戏平台清单…";
-    render();
     try {
       await refreshLibrary();
       localGames = await invoke("scan_games");
@@ -834,10 +829,11 @@ async function scanGames() {
           }
         }
       }));
-      scanSummary = "发现 " + localGames.length + " 款本机游戏，匹配 " + matches.size + " 款修改器";
-      if (failed) scanSummary += "，" + failed + " 款暂时无法查询";
+      const summary = "发现 " + localGames.length + " 款本机游戏，匹配 " + matches.size + " 款修改器";
+      if (failed) notify(summary + "，" + failed + " 款暂时无法查询。", "warn");
+      else if (manual) notify(summary + "。", "info");
     } catch (error) {
-      scanSummary = String(error);
+      notify(String(error), "error");
     }
   })();
   render();
@@ -906,28 +902,28 @@ function libraryRow(id) {
 }
 
 function renderLibrary() {
-  const section = el("section");
-  const scan = button("扫描本机游戏", scanGames, "primary", "search");
+  const section = h("section", { "aria-label": "本地游戏库" });
+  const scan = button(scanning ? "扫描中…" : "扫描本机游戏", () => scanGames(true), "primary", "search");
   scan.disabled = Boolean(scanning);
-  const check = button("检查更新", () => checkUpdates(), "secondary", "refresh");
-  check.disabled = Boolean(checking) || !Object.keys(filesByGame).length;
-  section.append(heading(pages.library[0], scanSummary || pages.library[1],
-    button("打开下载目录", () => invoke("open_downloads"), "ghost", "folder"), check, scan));
-  section.append(h("div", "stats-grid",
-    statCard("game", "accent", "本机游戏", localGames.length, scanAttempted ? "平台扫描结果" : "尚未扫描"),
-    statCard("link", "purple", "匹配到修改器", matches.size, "来自 FLiNG 目录"),
-    statCard("box", "green", "已下载", Object.keys(filesByGame).length, "本地可用"),
-    statCard("up", "amber", "待下载", [...matches.keys()].filter((id) => !filesByGame[id]).length, "已匹配但未下载")));
-  section.append(filters([["all", "全部"], ["owned", "已下载"], ["missing", "待下载"]], libraryFilter, (key) => {
+  const owned = Object.keys(filesByGame).length;
+  const waiting = [...matches.keys()].filter((id) => !filesByGame[id]).length;
+  const check = button(checking ? "检查中…" : "检查更新", () => checkUpdates(), "secondary", "refresh");
+  check.disabled = Boolean(checking) || !owned;
+  const tabs = filters([["all", "全部"], ["owned", "已下载", owned || null], ["missing", "待下载", waiting || null]], libraryFilter, (key) => {
     libraryFilter = key;
     render();
-  }));
+  });
+  section.append(h("div", "workspace-toolbar", tabs, h("div", "row-actions",
+    button("打开下载目录", () => invoke("open_downloads"), "ghost", "folder"), check, scan)));
   if (localError) section.append(empty(localError, button("重试", async () => { await refreshLibrary(); render(); }, "primary")));
   const ids = [...new Set([...Object.keys(filesByGame).map(Number), ...matches.keys()])];
   const visible = ids.filter((id) => libraryFilter === "all" || Boolean(filesByGame[id]) === (libraryFilter === "owned"));
   if (!visible.length) {
-    section.append(empty(scanning ? "正在匹配本机游戏…" : "这里会显示已下载的修改器和匹配到的本机游戏",
-      scanning ? null : button("扫描本机游戏", scanGames, "primary", "search")));
+    const message = scanning ? "正在匹配本机游戏…"
+      : libraryFilter === "owned" ? "还没有已下载的修改器"
+        : libraryFilter === "missing" ? "没有匹配到待下载的修改器"
+          : "扫描本机游戏，或在发现页下载修改器";
+    section.append(empty(message));
     return section;
   }
   const rows = visible.map(libraryRow).filter(Boolean);
@@ -1048,27 +1044,24 @@ function downloadItem(task) {
 }
 
 function renderDownloads() {
-  const section = el("section");
+  const section = h("section", { class: "downloads-page", "aria-label": "下载" });
   const tasks = [...transfers.values()].reverse();
   const live = tasks.filter((task) => task.status === "active" || task.status === "queued");
   const finished = tasks.filter((task) => !live.includes(task));
-  section.append(heading(pages.downloads[0], "最多同时下载 " + (prefs?.options?.maxConcurrent || 2) + " 个，可在设置中调整。",
-    button("清除已结束", () => {
+  section.append(h("div", "workspace-toolbar", h("div", "row-actions",
+    finished.length ? button("清除已结束", () => {
       for (const [id, task] of transfers) if (task.status !== "active" && task.status !== "queued") transfers.delete(id);
       render();
-    }, "ghost"),
-    button("打开下载目录", () => invoke("open_downloads"), "secondary", "folder")));
+    }, "ghost") : null,
+    button("打开下载目录", () => invoke("open_downloads"), "secondary", "folder"))));
   const speed = live.filter((task) => task.status === "active").reduce((sum, task) => sum + task.speed, 0);
-  section.append(h("div", "stats-grid",
-    statCard("download", "accent", "进行中", live.length, "含排队任务"),
-    statCard("up", "green", "当前速度", speed ? fmtBytes(speed) + "/s" : "—", "合计"),
-    statCard("check", "purple", "本次已完成", tasks.filter((task) => task.status === "done").length, "自启动以来"),
-    statCard("alert", "red", "失败", tasks.filter((task) => task.status === "failed").length, "可点击重试")));
   if (!tasks.length) {
     section.append(empty("当前没有下载任务", button("去发现页", () => switchView("catalog"), "primary")));
     return section;
   }
-  if (live.length) section.append(h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "进行中 (" + live.length + ")")), live.map(downloadItem)));
+  if (live.length) section.append(h("div", "panel-box", h("div", "panel-header",
+    h("h3", "panel-title", "进行中 (" + live.length + ")"),
+    speed > 0 ? h("span", "muted", fmtBytes(speed) + "/s") : null), live.map(downloadItem)));
   if (finished.length) section.append(h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "已结束 (" + finished.length + ")")), finished.map(downloadItem)));
   return section;
 }
@@ -1228,6 +1221,9 @@ function renderSettings() {
         prefs.autoStart = value;
       })),
       settingsRow("界面主题", "暗色或浅色，立即生效。", selectControl(document.body.classList.contains("theme-light") ? "light" : "dark", [["dark", "暗色"], ["light", "浅色"]], (value) => setTheme(value === "light"), "界面主题")),
+      settingsRow("关闭窗口时", "选择点击右上角关闭按钮时的行为。", selectControl(options.closeBehavior ?? "ask",
+        [["ask", "每次询问"], ["minimize", "最小化到任务栏"], ["exit", "退出程序"]],
+        (value) => saveOptions({ closeBehavior: value }), "关闭窗口时")),
       settingsRow("收到更新通知", "检测到已下载的修改器有新版本时，在通知中心提醒。", toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
     panel("下载与网络", "download",
       settingsRow("下载目录", prefs.downloadDirectory,
@@ -1435,7 +1431,7 @@ function filesTab(trainer, data) {
           prefs = await invoke("link_game", { id: trainer.id, game: value || null });
           renderDetails();
         }, "关联本机游戏"),
-        button(scanning ? "扫描中…" : "扫描本机游戏", scanGames, "secondary", "search")),
+        button(scanning ? "扫描中…" : "扫描本机游戏", () => scanGames(true), "secondary", "search")),
       linked ? h("div", "row-actions", button("单独启动游戏", () => invoke("launch_game", { id: trainer.id }), "secondary", "game")) : null)));
   body.append(h("h3", { style: "margin:0 0 8px;font-size:13px" }, "本地文件"));
   if (!files.length) body.append(h("p", "muted", "还没有下载这个修改器。"));
@@ -1612,6 +1608,46 @@ if (appWindow) {
   $("window-minimize").onclick = () => appWindow.minimize().catch(windowError);
   maximize.onclick = () => appWindow.toggleMaximize().then(syncMaximize).catch(windowError);
   $("window-close").onclick = () => appWindow.close().catch(windowError);
+  void appWindow.onCloseRequested(async (event) => {
+    if ($("modal-backdrop").classList.contains("open")) {
+      event.preventDefault();
+      return;
+    }
+    const behavior = prefs?.options?.closeBehavior;
+    if (behavior === "exit") return;
+    event.preventDefault();
+    if (behavior === "minimize") {
+      await appWindow.minimize().catch(windowError);
+      return;
+    }
+    const remember = h("input", { type: "checkbox", disabled: !prefs });
+    const choose = async (choice) => {
+      const modal = $("modal");
+      const dismiss = modal.querySelector(".modal-close");
+      dismiss.hidden = true;
+      minimize.disabled = quit.disabled = true;
+      try {
+        if (remember.checked) await saveOptions({ closeBehavior: choice });
+        closeModal();
+        if (choice === "minimize") await appWindow.minimize();
+        else await appWindow.destroy();
+      } finally {
+        dismiss.hidden = false;
+        minimize.disabled = quit.disabled = false;
+      }
+    };
+    const minimize = button("最小化到任务栏", () => choose("minimize"), "primary");
+    const quit = button("退出程序", () => choose("exit"), "secondary");
+    openModal({
+      title: "关闭 TrainerDock",
+      size: "modal-update",
+      brand: true,
+      body: h("div", "close-choice",
+        h("p", "muted", "最小化后，TrainerDock 会留在任务栏，下载任务可以继续。"),
+        h("label", "close-remember", remember, "记住我的选择")),
+      footer: [quit, minimize]
+    });
+  }).catch(windowError);
   void appWindow.onResized(() => void syncMaximize().catch(console.error)).catch(console.error);
   void syncMaximize().catch(console.error);
 } else {

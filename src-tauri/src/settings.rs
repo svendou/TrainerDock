@@ -19,6 +19,15 @@ pub enum ProxyMode {
     Custom,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseBehavior {
+    #[default]
+    Ask,
+    Minimize,
+    Exit,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Options {
@@ -28,6 +37,7 @@ pub struct Options {
     pub backup_before_launch: bool,
     pub backup_keep: u8,
     pub notify_updates: bool,
+    pub close_behavior: CloseBehavior,
 }
 
 impl Default for Options {
@@ -39,6 +49,7 @@ impl Default for Options {
             backup_before_launch: true,
             backup_keep: 5,
             notify_updates: true,
+            close_behavior: CloseBehavior::Ask,
         }
     }
 }
@@ -481,5 +492,6 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"proxyMode":"direct"}"#).unwrap();
         assert_eq!(old.options.max_concurrent, 2);
         assert!(old.options.auto_extract);
+        assert!(matches!(old.options.close_behavior, CloseBehavior::Ask));
     }
 }
