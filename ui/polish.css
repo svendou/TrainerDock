@@ -116,10 +116,9 @@ html, body { font-size: 13.5px; font-feature-settings: "tnum" 1; }
 .sidebar-brand strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-brand .sidebar-collapse-btn { flex: none; margin-inline-start: auto; }
 .sidebar-collapsed .sidebar-brand { padding: 0 7px; gap: 6px; }
-.sidebar-collapsed .sidebar-brand strong { display: none; }
+.brand-version { color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sidebar-collapsed .sidebar-brand strong, .sidebar-collapsed .brand-version { display: none; }
 .toolbar-area { min-width: 0; container: toolbar / inline-size; }
-.guard-card-title { flex-wrap: wrap; row-gap: 4px; }
-.guard-card-title .tag { white-space: nowrap; }
 .nav-section-label { font-size: 10.5px; padding: 12px 10px 5px; letter-spacing: .1em; }
 .nav-item { position: relative; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
 .nav-item::before {
@@ -134,13 +133,6 @@ html, body { font-size: 13.5px; font-feature-settings: "tnum" 1; }
 }
 .nav-item.active .nav-icon { color: var(--accent); opacity: 1; }
 .nav-badge { font-variant-numeric: tabular-nums; min-width: 20px; text-align: center; }
-.guard-card { padding: 11px; border-radius: 10px; background: var(--bg-panel); }
-.guard-meter { height: 4px; border-radius: 99px; background: var(--bg-input); overflow: hidden; margin: 8px 0; }
-.guard-meter > div { height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--amber), var(--green)); }
-.sidebar-mini-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 6px;
-  font-size: 11px; color: var(--text-muted); padding: 2px 4px;
-}
 .sidebar-collapse-btn {
   width: 26px; height: 26px; border-radius: 6px; color: var(--text-muted);
   display: inline-flex; align-items: center; justify-content: center;
@@ -148,14 +140,11 @@ html, body { font-size: 13.5px; font-feature-settings: "tnum" 1; }
 .sidebar-collapse-btn:hover { background: var(--bg-card-hover); color: var(--text-primary); }
 .app-shell.sidebar-collapsed .sidebar { padding-inline: 8px; }
 .app-shell.sidebar-collapsed .nav-text,
-.app-shell.sidebar-collapsed .nav-section-label,
-.app-shell.sidebar-collapsed .guard-card,
-.app-shell.sidebar-collapsed .sidebar-mini-row { display: none; }
+.app-shell.sidebar-collapsed .nav-section-label { display: none; }
 .app-shell.sidebar-collapsed .nav-item { justify-content: center; }
 .app-shell.sidebar-collapsed .nav-badge {
   position: absolute; top: 2px; right: 2px; font-size: 9px; padding: 0 4px; min-width: 0;
 }
-.app-shell.sidebar-collapsed .sidebar-mini-row { justify-content: center; }
 .app-shell.sidebar-collapsed .sidebar-collapse-btn svg { transform: rotate(180deg); }
 
 /* ---------- Topbar ---------- */
@@ -480,11 +469,6 @@ table.data-table tr { transition: background .12s; }
 }
 .empty-icon svg { width: 22px; height: 22px; }
 .empty-state h4 { margin: 0 0 4px; color: var(--text-primary); font-size: 14px; }
-.statusbar { min-height: 28px; height: auto; flex-wrap: wrap; row-gap: 2px; padding-block: 4px; font-size: 11px; color: var(--text-muted); }
-.statusbar-group { flex-wrap: wrap; gap: 3px 12px; }
-.sb-item { display: inline-flex; align-items: center; gap: 5px; }
-.sb-item svg { width: 12px; height: 12px; }
-.sb-sep { width: 1px; height: 11px; background: var(--border-strong); }
 .alert-box { border-radius: 12px; }
 .spin { display: inline-flex; animation: spin 0.9s linear infinite; }
 .spin svg { width: 14px; height: 14px; }
@@ -802,3 +786,13 @@ table.data-table tr { transition: background .12s; }
 @container (max-width: 510px) {
   .trainer-shortcuts { grid-template-columns: minmax(0, 1fr); }
 }
+
+.defender-panel-body { padding: 13px 18px 16px; display: grid; gap: 12px; }
+.defender-status, .defender-directory { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+.defender-status-item { display: inline-flex; align-items: center; gap: 8px; }
+.defender-directory { padding-top: 12px; border-top: 1px solid var(--border); justify-content: space-between; }
+.defender-directory > div { min-width: 0; overflow-wrap: anywhere; }
+.defender-directory .mono { margin-top: 3px; font-size: 12px; }
+.defender-command > summary { color: var(--text-secondary); cursor: pointer; }
+.defender-command > .cmd-line { margin-top: 8px; }
+.stats-grid.security-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }

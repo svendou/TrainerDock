@@ -354,7 +354,6 @@ function openHelp() {
 /* ------------------------------------------------------------------ chrome */
 
 function updateChrome() {
-  const owned = Object.keys(filesByGame).length;
   const active = [...transfers.values()].filter((task) => task.status === "active").length;
   const queued = [...transfers.values()].filter((task) => task.status === "queued").length;
   const issues = missing.length + (defender && defender.excluded === false ? 1 : 0);
@@ -362,36 +361,12 @@ function updateChrome() {
   $("badge-matched").textContent = new Set([...matches.keys(), ...Object.keys(filesByGame).map(Number)]).size || "";
   $("badge-downloads").textContent = active + queued || "";
   $("badge-security").textContent = issues || "";
-  $("status-library").textContent = "已下载 " + owned;
-  $("status-running").textContent = running.size ? "● 运行中 " + running.size : "运行中 0";
-  $("status-running").style.color = running.size ? "var(--green)" : "";
-  $("status-downloads").textContent = active || queued ? "下载中 " + active + (queued ? " · 排队 " + queued : "") : "下载空闲";
   const unread = notices.filter((notice) => !notice.read).length;
   $("notif-count").hidden = !unread;
   $("notif-count").textContent = unread;
-  const badge = $("sidebar-whitelist-badge");
-  const meter = $("sidebar-guard-meter");
-  if (!defender) {
-    badge.className = "tag tag-neutral";
-    badge.textContent = "检测中";
-  } else if (!defender.available) {
-    badge.className = "tag tag-neutral";
-    badge.textContent = "未检测到";
-    meter.style.width = "10%";
-  } else if (defender.excluded === true) {
-    badge.className = "tag tag-green";
-    badge.textContent = "已加白";
-    meter.style.width = "100%";
-  } else if (defender.excluded === false) {
-    badge.className = "tag tag-amber";
-    badge.textContent = "建议加白";
-    meter.style.width = "35%";
-  } else {
-    badge.className = "tag tag-blue";
-    badge.textContent = "需授权检测";
-    meter.style.width = "55%";
-  }
-  if (prefs?.version) $("app-version").textContent = "v" + prefs.version;
+  const version = $("app-version");
+  version.hidden = !prefs?.version;
+  if (prefs?.version) version.textContent = "v" + prefs.version;
 }
 
 function switchView(next) {
@@ -1118,9 +1093,30 @@ function renderSecurity() {
   section.append(heading(pages.security[0], pages.security[1], button("重新检测", refreshSecurity, "secondary", "refresh")));
   const d = defender;
   const excluded = d?.excluded;
-  section.append(h("div", "stats-grid",
-    statCard("shield", d?.realtime === false ? "red" : "green", "Defender 实时保护", !d ? "检测中" : !d.available ? "未检测到" : d.realtime ? "已开启" : "已关闭", d?.available ? "来自 Windows 安全中心" : "可能使用了其他杀毒软件"),
-    statCard("shieldCheck", excluded === true ? "green" : excluded === false ? "amber" : "accent", "下载目录排除项", excluded === true ? "已加白" : excluded === false ? "未加白" : "需授权检测", excluded == null ? "读取排除项需要管理员权限" : "覆盖当前下载目录"),
+  const protection = !d ? "检测中" : !d.available ? "未检测到" : d.realtime ? "已开启" : d.realtime === false ? "已关闭" : "状态未知";
+  const exclusion = !d ? "检测中" : !d.available ? "不可用" : excluded === true ? "已添加" : excluded === false ? "未添加" : "需授权检测";
+  const status = (label, value, color) => h("div", "defender-status-item",
+    h("span", "muted", label), h("span", "tag tag-" + color, value));
+  const dir = d?.directory || prefs?.downloadDirectory || "";
+  const command = d?.command || (dir ? `Add-MpPreference -ExclusionPath '${dir.replace(/'/g, "''")}'` : "");
+  const exclude = button("添加下载目录排除项", async () => {
+    defender = await invoke("defender_exclude");
+    render();
+    notify(defender.excluded === false ? "没有检测到排除项，请手动添加。" : "已把下载目录加入 Defender 排除项。", defender.excluded === false ? "warn" : "success");
+  }, "secondary", "shieldCheck");
+  section.append(h("section", { class: "panel-box defender-panel", "aria-labelledby": "defender-title" },
+    h("div", "panel-header", h("h3", { class: "panel-title", id: "defender-title" },
+      h("span", "pt-icon", icon("shieldCheck")), "Defender 防误报")),
+    h("div", "defender-panel-body",
+      h("div", "defender-status",
+        status("实时保护", protection, d?.realtime === true ? "green" : d?.realtime === false ? "red" : "neutral"),
+        status("下载目录排除项", exclusion, excluded === true ? "green" : excluded === false ? "amber" : "neutral")),
+      dir ? h("div", "defender-directory", h("div", null, h("div", "muted", "下载目录"), h("div", "mono", dir)),
+        excluded !== true ? exclude : null) : null,
+      command && excluded !== true ? h("details", "defender-command", h("summary", null, "查看手动添加命令"),
+        h("div", "cmd-line", h("span", null, command),
+          button("复制", () => navigator.clipboard.writeText(command).then(() => notify("已复制 PowerShell 命令。", "success")), "secondary", "copy"))) : null)));
+  section.append(h("div", "stats-grid security-stats",
     statCard("alert", missing.length ? "red" : "green", "疑似被隔离", missing.length, missing.length ? "已下载的文件不见了" : "文件都在"),
     statCard("hash", "purple", "已记录校验值", Object.values(filesByGame).flat().length, "下载时自动记录 SHA-256")));
   if (missing.length) {
@@ -1133,19 +1129,6 @@ function renderSecurity() {
     section.append(h("div", "alert-box alert-danger", icon("alert", 18), h("div", null, h("strong", null, "有 " + missing.length + " 个修改器的文件已不在原位置。"), " 这通常是杀毒软件把修改器当作风险文件隔离或删除了。先把下载目录加入排除项，再重新下载。")));
     section.append(h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "需要处理的文件")), rows));
   }
-  const dir = d?.directory || prefs?.downloadDirectory || "";
-  const command = d?.command || (dir ? `Add-MpPreference -ExclusionPath '${dir.replace(/'/g, "''")}'` : "");
-  section.append(h("div", { class: "panel-box", style: "padding:16px 18px" },
-    h("div", { style: "display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px" },
-      h("div", null, h("h3", "panel-title", h("span", "pt-icon", icon("shieldCheck")), "把下载目录加入 Defender 排除项"),
-        h("div", { class: "muted", style: "font-size:12px;margin-top:3px" }, "只排除 Trainer 适配器的下载目录 ", h("span", "mono", dir), "，不会降低其他位置的防护。")),
-      button(excluded === true ? "已加白" : "一键加白（需要管理员授权）", async () => {
-        defender = await invoke("defender_exclude");
-        updateChrome();
-        render();
-        notify(defender.excluded === false ? "没有检测到排除项，请手动添加。" : "已把下载目录加入 Defender 排除项。", defender.excluded === false ? "warn" : "success");
-      }, excluded === true ? "success" : "primary", "shieldCheck")),
-    h("div", "cmd-line", h("span", null, command), button("复制", () => navigator.clipboard.writeText(command).then(() => notify("已复制 PowerShell 命令。", "success")), "secondary", "copy"))));
   const files = Object.entries(filesByGame).flatMap(([id, list]) => list.map((file) => ({ trainer: metadata.get(Number(id)), file }))).filter((entry) => entry.trainer);
   const verifyRows = files.map(({ trainer, file }) => {
     const result = verified.get(trainer.id + ":" + file.key);
@@ -1174,7 +1157,7 @@ function renderSecurity() {
       step("2", "找到被隔离的修改器，选择「操作」→「还原」或「在设备上允许」。"),
       step("3", "先把下载目录加入排除项，再回到这里点击「重新下载」。"))),
     h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", "修改器没反应怎么办")), h("div", "step-list",
-      step("!", "在设置里开启「以管理员身份启动」，并确认键盘 NumLock 已开启。"),
+      step("!", "确认 TrainerDock 已获得管理员授权，并检查键盘 NumLock 是否开启。"),
       step("!", "游戏更新后修改器可能失效，请到「本地游戏库」检查更新。"),
       step("!", "带 EAC / BattlEye 的联机游戏请勿使用修改器，可能导致封号。")))));
   return section;
@@ -1578,10 +1561,6 @@ $("global-search").oninput = () => {
 };
 $("search-clear").onclick = clearSearch;
 for (const tab of document.querySelectorAll(".nav-item")) tab.onclick = () => switchView(tab.dataset.tab);
-$("official").onclick = (event) => {
-  event.preventDefault();
-  void invoke("open_home").catch((error) => notify(String(error), "error"));
-};
 $("drawer-backdrop").onclick = (event) => {
   if (event.target === $("drawer-backdrop")) closeDetails();
 };
@@ -1594,7 +1573,6 @@ $("btn-notif").onclick = (event) => {
   event.stopPropagation();
   openNotifications();
 };
-$("btn-guard").onclick = () => switchView("security");
 $("btn-collapse").onclick = toggleSidebar;
 $("app-update").onclick = showAppUpdate;
 $("notif-popover").addEventListener("click", (event) => event.stopPropagation());

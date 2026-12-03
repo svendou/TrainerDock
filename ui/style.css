@@ -245,29 +245,6 @@
     .nav-badge.info { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
     .nav-badge.success { background: var(--green-soft); color: var(--green); border-color: transparent; }
 
-    .sidebar-footer {
-      margin-top: auto;
-      padding-top: 10px;
-      border-top: 1px solid var(--border);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .guard-card {
-      background: var(--bg-panel);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-md);
-      padding: 10px;
-      font-size: 12px;
-    }
-    .guard-card-title {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-weight: 600;
-      margin-bottom: 4px;
-    }
-
     /* Main Content Area */
     .main-area {
       flex: 1;
@@ -369,25 +346,6 @@
       flex: 1;
       overflow-y: auto;
       padding: 20px 22px 28px;
-    }
-
-    /* Status Bottom Bar */
-    .statusbar {
-      height: 30px;
-      background: var(--bg-sidebar);
-      border-top: 1px solid var(--border);
-      padding: 0 16px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 11.5px;
-      color: var(--text-secondary);
-      flex-shrink: 0;
-    }
-    .statusbar-group {
-      display: flex;
-      align-items: center;
-      gap: 16px;
     }
 
     /* Official Site Sync Hero Banner */
@@ -977,7 +935,7 @@
 
     @media (max-width: 960px) {
       .sidebar { width: 70px; padding: 10px 6px; }
-      .nav-text, .nav-section-label, .sidebar-footer, .nav-badge { display: none; }
+      .nav-text, .nav-section-label, .nav-badge { display: none; }
       .nav-item { justify-content: center; }
       .official-mirror-wrap { grid-template-columns: 1fr; }
     }

@@ -16,6 +16,7 @@
       <div class="sidebar-brand" data-tauri-drag-region>
         <img src="logo.png" class="sidebar-logo" alt="" data-tauri-drag-region>
         <strong data-tauri-drag-region>Trainer 管理器</strong>
+        <span id="app-version" class="brand-version" data-tauri-drag-region hidden></span>
         <button class="sidebar-collapse-btn" id="btn-collapse" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="折叠侧边栏" title="折叠/展开侧边栏 (Ctrl+B)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
@@ -110,45 +111,11 @@
           </span>
         </button>
 
-        <div class="sidebar-footer">
-          <div class="guard-card">
-            <div class="guard-card-title">
-              <span>Defender 防误报</span>
-              <span id="sidebar-whitelist-badge" class="tag tag-neutral">检测中</span>
-            </div>
-            <div class="muted" style="font-size:11px;">下载目录是否已加入排除项</div>
-            <div class="guard-meter"><div id="sidebar-guard-meter" style="width:20%"></div></div>
-            <button class="btn btn-secondary btn-sm" style="width:100%" id="btn-guard">查看详情</button>
-          </div>
-          <div class="sidebar-mini-row">
-            <span id="app-version">Trainer 管理器</span>
-          </div>
-        </div>
       </aside>
 
 
       <main class="main-area">
-
-
-
-
         <div class="content-scroll" id="main-content"></div>
-
-
-        <footer class="statusbar">
-          <div class="statusbar-group">
-            <span class="sb-item" id="status-running">运行中 0</span>
-            <span class="sb-sep"></span>
-            <span class="sb-item" id="status-library"></span>
-            <span class="sb-sep"></span>
-            <span class="sb-item" id="status-downloads">下载空闲</span>
-          </div>
-          <div class="statusbar-group">
-            <span class="sb-item">来源 <strong id="status-mirror" style="color:var(--text-secondary)">FLiNG</strong></span>
-            <span class="sb-sep"></span>
-            <a id="official" href="https://flingtrainer.com/">访问原官网 ↗</a>
-          </div>
-        </footer>
       </main>
     </div>
   </div>
