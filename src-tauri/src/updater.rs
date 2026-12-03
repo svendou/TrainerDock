@@ -15,11 +15,17 @@ use windows_sys::Win32::{
 #[derive(Default)]
 pub struct PendingUpdate(Mutex<Option<Update>>);
 
+#[derive(Serialize)]
+pub struct AppUpdateInfo {
+    version: String,
+    notes: Option<String>,
+}
+
 #[tauri::command]
 pub async fn check_app_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<AppUpdateInfo>, String> {
     let mut pending = pending.0.lock().await;
     let update = app
         .updater_builder()
@@ -29,9 +35,34 @@ pub async fn check_app_update(
         .check()
         .await
         .map_err(|error| format!("暂时无法检查应用更新：{error}"))?;
-    let version = update.as_ref().map(|update| update.version.clone());
     *pending = update;
-    Ok(version)
+    let Some(update) = pending.as_ref() else {
+        return Ok(None);
+    };
+    let notes = match &update.body {
+        Some(notes) => Some(notes.clone()),
+        None => fetch_release_notes(&update.version).await,
+    };
+    Ok(Some(AppUpdateInfo {
+        version: update.version.clone(),
+        notes,
+    }))
+}
+
+async fn fetch_release_notes(version: &str) -> Option<String> {
+    reqwest::Client::new()
+        .get(format!(
+            "https://raw.githubusercontent.com/svendou/TrainerDock/v{version}/release-notes/v{version}.md"
+        ))
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .text()
+        .await
+        .ok()
 }
 
 #[derive(Clone, Serialize)]

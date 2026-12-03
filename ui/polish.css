@@ -692,6 +692,8 @@ table.data-table tr { transition: background .12s; }
 .modal-update .modal-heading { display: flex; gap: 12px; align-items: center; }
 .modal-logo { width: 42px; height: 42px; flex: none; }
 .modal-update .modal-body { padding: 0 24px 22px; }
+.app-update-notes { margin: 4px 0 0; padding-inline-start: 20px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.app-update-notes li + li { margin-top: 6px; }
 .app-update-detail { display: grid; gap: 8px; }
 .app-update-detail p { margin: 0; }
 .app-update-status-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }

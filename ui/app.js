@@ -333,7 +333,9 @@ function confirmDialog(title, message, okLabel = "确定", danger = false, cance
     cancelConfirmation = resolve;
     openModal({
       title,
-      body: h("p", { style: "margin:4px 0 0;color:var(--text-secondary)" }, message),
+      body: typeof message === "string"
+        ? h("p", { style: "margin:4px 0 0;color:var(--text-secondary)" }, message)
+        : message,
       footer: [button(cancelLabel, () => done(false), "ghost"), button(okLabel, () => done(true), danger ? "danger" : "primary")]
     });
   });
@@ -1718,7 +1720,7 @@ if (appWindow) {
   document.querySelector(".window-controls").hidden = true;
 }
 
-let appUpdateVersion;
+let appUpdate;
 let promptedAppUpdateVersion;
 let appUpdateInstalling = false;
 let appUpdateChecking = false;
@@ -1727,14 +1729,14 @@ async function checkForAppUpdate(manual = false) {
   if (appUpdateChecking || appUpdateInstalling || document.hidden) return;
   appUpdateChecking = true;
   try {
-    appUpdateVersion = await invoke("check_app_update");
+    appUpdate = await invoke("check_app_update");
     const control = $("app-update");
-    control.hidden = !appUpdateVersion;
-    if (appUpdateVersion) {
-      control.title = "更新到 v" + appUpdateVersion;
+    control.hidden = !appUpdate;
+    if (appUpdate) {
+      control.title = "更新到 v" + appUpdate.version;
       control.setAttribute("aria-label", control.title);
     }
-    if (manual && !appUpdateVersion) notify("TrainerDock 已是最新版本。", "success");
+    if (manual && !appUpdate) notify("TrainerDock 已是最新版本。", "success");
   } catch (error) {
     if (manual) notify(String(error), "error");
     console.warn(error);
@@ -1742,21 +1744,23 @@ async function checkForAppUpdate(manual = false) {
   } finally {
     appUpdateChecking = false;
   }
-  if (appUpdateVersion && (manual || appUpdateVersion !== promptedAppUpdateVersion)) await showAppUpdate();
+  if (appUpdate && (manual || appUpdate.version !== promptedAppUpdateVersion)) await showAppUpdate();
 }
 
 async function showAppUpdate() {
-  const version = appUpdateVersion;
-  if (!version || appUpdateInstalling || appUpdateChecking || $("modal-backdrop").classList.contains("open")) return;
+  if (!appUpdate || appUpdateInstalling || appUpdateChecking || $("modal-backdrop").classList.contains("open")) return;
+  const { version, notes } = appUpdate;
   promptedAppUpdateVersion = version;
   appUpdateInstalling = true;
   const control = $("app-update");
   const restoreFocus = document.activeElement === control;
   control.disabled = true;
   try {
+    const changes = (notes ?? "").split(/\r?\n/)
+      .map((line) => line.trim().replace(/^[-*]\s+/, "")).filter(Boolean);
     if (!(await confirmDialog(
-      "TrainerDock 有新版本",
-      "v" + version + " 已可下载。安装后应用会自动重新打开，Windows 可能会请求管理员授权。",
+      "TrainerDock v" + version + " 更新内容",
+      changes.length ? h("ul", "app-update-notes", changes.map((line) => h("li", null, line))) : "此版本暂无更新说明。",
       "立即更新",
       false,
       "稍后更新"
