@@ -321,7 +321,7 @@ function closeModal() {
   cancel?.(false);
 }
 
-function confirmDialog(title, message, okLabel = "确定", danger = false) {
+function confirmDialog(title, message, okLabel = "确定", danger = false, cancelLabel = "取消") {
   return new Promise((resolve) => {
     const done = (value) => {
       cancelConfirmation = undefined;
@@ -332,7 +332,7 @@ function confirmDialog(title, message, okLabel = "确定", danger = false) {
     openModal({
       title,
       body: h("p", { style: "margin:4px 0 0;color:var(--text-secondary)" }, message),
-      footer: [button("取消", () => done(false), "ghost"), button(okLabel, () => done(true), danger ? "danger" : "primary")]
+      footer: [button(cancelLabel, () => done(false), "ghost"), button(okLabel, () => done(true), danger ? "danger" : "primary")]
     });
   });
 }
@@ -1638,6 +1638,7 @@ if (appWindow) {
 }
 
 let appUpdateVersion;
+let promptedAppUpdateVersion;
 let appUpdateInstalling = false;
 let appUpdateChecking = false;
 
@@ -1660,17 +1661,25 @@ async function checkForAppUpdate(manual = false) {
   } finally {
     appUpdateChecking = false;
   }
-  if (manual && appUpdateVersion) await showAppUpdate();
+  if (appUpdateVersion && (manual || appUpdateVersion !== promptedAppUpdateVersion)) await showAppUpdate();
 }
 
 async function showAppUpdate() {
   const version = appUpdateVersion;
-  if (!version || appUpdateInstalling || appUpdateChecking) return;
+  if (!version || appUpdateInstalling || appUpdateChecking || $("modal-backdrop").classList.contains("open")) return;
+  promptedAppUpdateVersion = version;
   appUpdateInstalling = true;
   const control = $("app-update");
+  const restoreFocus = document.activeElement === control;
   control.disabled = true;
   try {
-    if (!(await confirmDialog("更新 TrainerDock", "安装 v" + version + " 后，应用会自动重新打开。Windows 可能会请求管理员授权。", "下载并安装"))) return;
+    if (!(await confirmDialog(
+      "TrainerDock 有新版本",
+      "v" + version + " 已可下载。安装后应用会自动重新打开，Windows 可能会请求管理员授权。",
+      "立即更新",
+      false,
+      "稍后更新"
+    ))) return;
 
     const status = h("p", { role: "status" }, "正在连接下载服务器…");
     const bar = h("progress", { "aria-label": "更新下载进度" });
@@ -1701,6 +1710,7 @@ async function showAppUpdate() {
   } finally {
     appUpdateInstalling = false;
     control.disabled = false;
+    if (restoreFocus) control.focus();
   }
 }
 
@@ -1733,7 +1743,7 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "F1") {
     event.preventDefault();
-    openHelp();
+    if (!$("modal-backdrop").classList.contains("open")) openHelp();
   }
   if (event.key === "F5") {
     event.preventDefault();
