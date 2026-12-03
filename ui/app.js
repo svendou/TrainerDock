@@ -1261,7 +1261,7 @@ function renderSettings() {
       })),
       settingsRow("界面主题", "暗色或浅色，立即生效。", selectControl(document.body.classList.contains("theme-light") ? "light" : "dark", [["dark", "暗色"], ["light", "浅色"]], (value) => setTheme(value === "light"), "界面主题")),
       settingsRow("关闭窗口时", "选择点击右上角关闭按钮时的行为。", selectControl(options.closeBehavior ?? "ask",
-        [["ask", "每次询问"], ["minimize", "最小化到任务栏"], ["exit", "退出程序"]],
+        [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时")),
       settingsRow("收到更新通知", "检测到已下载的修改器有新版本时，在通知中心提醒。", toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
     panel("下载与网络", "download",
@@ -1683,7 +1683,7 @@ if (appWindow) {
     if (behavior === "exit") return;
     event.preventDefault();
     if (behavior === "minimize") {
-      await appWindow.minimize().catch(windowError);
+      await invoke("hide_to_tray").catch(windowError);
       return;
     }
     const remember = h("input", { id: "remember-close-choice", type: "checkbox", role: "switch", disabled: !prefs });
@@ -1695,21 +1695,21 @@ if (appWindow) {
       try {
         if (remember.checked) await saveOptions({ closeBehavior: choice });
         closeModal();
-        if (choice === "minimize") await appWindow.minimize();
+        if (choice === "minimize") await invoke("hide_to_tray");
         else await appWindow.destroy();
       } finally {
         dismiss.hidden = false;
         minimize.disabled = quit.disabled = false;
       }
     };
-    const minimize = button("最小化到任务栏", () => choose("minimize"), "primary");
+    const minimize = button("最小化到系统托盘", () => choose("minimize"), "primary");
     const quit = button("退出程序", () => choose("exit"), "secondary");
     openModal({
       title: "关闭 TrainerDock",
       size: "modal-update",
       brand: true,
       body: h("div", "close-choice",
-        h("p", "muted", "最小化后，TrainerDock 会留在任务栏，下载任务可以继续。"),
+        h("p", "muted", "收起后下载会继续，点击任务栏右下角的 TrainerDock 托盘图标可恢复窗口。"),
         h("div", "close-remember", h("label", { for: remember.id }, "记住我的选择"), switchControl(remember))),
       footer: [quit, minimize]
     });

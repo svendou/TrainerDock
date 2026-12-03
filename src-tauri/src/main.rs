@@ -9,6 +9,8 @@ mod scanner;
 mod settings;
 mod system;
 #[cfg(windows)]
+mod tray;
+#[cfg(windows)]
 mod updater;
 
 use std::{
@@ -812,6 +814,10 @@ fn main() {
                 eprintln!("{error}");
             }
             app.manage(state);
+            #[cfg(windows)]
+            if let Err(error) = tray::setup(app) {
+                eprintln!("无法初始化系统托盘：{error}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -819,6 +825,8 @@ fn main() {
             updater::check_app_update,
             #[cfg(windows)]
             updater::install_app_update,
+            #[cfg(windows)]
+            tray::hide_to_tray,
             set_window_appearance,
             trainer_panel,
             set_trainer_panel_background,
