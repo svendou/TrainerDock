@@ -1345,16 +1345,17 @@ async function openDetails(trainer, trigger, tab = "files", panelFile = null, pa
 
 async function loadDetails(current) {
   try {
-    const data = await invoke("details", { id: current.trainer.id });
+    const data = await invoke("details", { id: current.trainer.id, includeHistory: true });
     metadata.set(data.trainer.id, data.trainer);
     if (selection !== current) return;
     current.trainer = data.trainer;
+    current.history = data.history;
+    current.historyError = false;
     markLatest(data.trainer.id, data.latestVersion);
     saveMetadata();
     render();
-  } catch (error) {
-    if (selection === current) notify(String(error), "warn");
-    return;
+  } catch {
+    current.historyError = true;
   }
   if (selection === current) renderDetails();
 }
@@ -1398,68 +1399,78 @@ async function refreshTrainerPanel(current) {
   if (current.panel && panel && previous?.ready === next?.ready &&
       previous?.background === next?.background && previous?.rootId === next?.rootId && previous?.key === next?.key) return;
   if (panel === current.panel) return;
-  const hadPanel = Boolean(current.panel);
   current.panel = panel;
-  if (!hadPanel || current.tab === "panel") renderDetails();
+  renderDetails();
 }
 
 function needsAdmin(panel, file) {
   return prefs?.options?.runAsAdmin || (file?.key === panel.versionKey && panel.requiresAdmin);
 }
 
-function trainerPanelTab(current) {
+function detailFile(current) {
+  const { trainer, panel } = current;
+  const session = panel?.session;
+  const target = session || current.panelFile;
+  const files = localFiles(trainer.id);
+  const selected = target && files.find((file) => file.key === target.key && file.rootId === target.rootId);
+  if (session) return selected;
+  return selected && !oldVersion(trainer.id, selected) ? selected : preferredFile(trainer.id);
+}
+
+function detailActions(current, file) {
+  const { trainer, panel } = current;
+  const session = panel?.session;
+  const action = (label, run, variant, ico, disabled = false) => {
+    const control = button(label, async () => {
+      if (current.actionPending) return;
+      current.actionPending = true;
+      renderDetails();
+      try {
+        await run();
+      } finally {
+        current.actionPending = false;
+        if (selection === current) {
+          await refreshTrainerPanel(current);
+          if (selection === current) renderDetails();
+        }
+      }
+    }, variant, ico);
+    control.disabled = disabled || Boolean(current.actionPending);
+    return control;
+  };
+  if (session) return [
+    action(session.background ? "显示原窗口" : "转入后台",
+      () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }),
+      "secondary", null, !session.ready),
+    action("关闭修改器", () => stopFile(trainer, session), "ghost", "stop")
+  ];
+  const transfer = transfers.get(trainer.id);
+  if (!file || isRunning(file) || oldVersion(trainer.id, file) ||
+      !/\.exe$/i.test(file.name) || transfer?.status === "active" || transfer?.status === "queued") {
+    return [quickAction(trainer)];
+  }
+  const adminRequired = panel && needsAdmin(panel, file) && !panel.hostElevated;
+  return [
+    action("启动", () => {
+      if (current.tab !== "panel" && panel) setDrawerTab("panel");
+      return launchFile(trainer, file, panel ? true : undefined);
+    }, "primary", "play", Boolean(adminRequired)),
+    action("原窗口启动", async () => {
+      await launchFile(trainer, file, false);
+      await pollRunning();
+    }, "secondary")
+  ];
+}
+
+function trainerPanelTab(current, file) {
   const { trainer, panel } = current;
   const { session, versionKey, hostElevated } = panel;
-  const files = localFiles(trainer.id);
-  const selected = current.panelFile && files.find((file) =>
-    file.key === current.panelFile.key && file.rootId === current.panelFile.rootId);
-  const file = session ? files.find((file) => file.key === session.key && file.rootId === session.rootId)
-    : selected || preferredFile(trainer.id);
   const executable = file && /\.exe$/i.test(file.name) ? file : null;
-  const archive = file && /\.zip$/i.test(file.name) ? file : null;
   const mapped = (session?.key || file?.key) === versionKey;
   const shortcuts = mapped ? panel.shortcuts : [];
-  const title = (mapped && panel.title) || labelFor(trainer);
   const adminRequired = needsAdmin(panel, file) && !hostElevated;
-  const latest = latestVersions.get(trainer.id);
   const outdated = file && oldVersion(trainer.id, file);
   const independent = !session && executable && isRunning(executable);
-  const status = session ? (!session.ready ? "已启动，正在等待窗口…" : session.background ? "修改器在后台运行" : "原窗口已打开")
-    : independent ? "原窗口正在运行" : outdated ? "当前是旧版本"
-      : executable ? "可从面板启动" : archive ? "待解压" : "待下载";
-  const controls = h("div", "trainer-panel-actions");
-  const update = async (action, control) => {
-    control.disabled = true;
-    try { await action(); }
-    finally {
-      control.disabled = false;
-      await refreshTrainerPanel(current);
-    }
-  };
-  if (session) {
-    const show = button(session.background ? "显示原窗口" : "转入后台", () => update(
-      () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }), show), "secondary");
-    const stop = button("关闭修改器", () => update(async () => {
-      await invoke("stop_trainer", { id: trainer.id, key: session.key, rootId: session.rootId });
-    }, stop), "ghost", "stop");
-    show.disabled = !session.ready;
-    controls.append(show, stop);
-  } else if (independent) {
-    controls.append(button("停止", () => stopFile(trainer, executable), "danger", "stop"));
-  } else if (outdated) {
-    controls.append(updates.has(trainer.id)
-      ? button("更新", () => enqueueDownload(trainer, latest.key), "primary", "up")
-      : button("查看本地文件", () => setDrawerTab("files"), "secondary"));
-  } else if (executable) {
-    const start = button("在后台启动", () => update(() => launchFile(trainer, executable, true), start), "primary", "play");
-    start.disabled = Boolean(adminRequired);
-    controls.append(start, button("启动原窗口", () => launchFile(trainer, executable, false), "ghost"));
-  } else if (archive) {
-    const extract = button("解压", () => update(() => extractFile(trainer, archive), extract), "primary", "box");
-    controls.append(extract);
-  } else {
-    controls.append(quickAction(trainer));
-  }
   const feedback = h("p", { class: "trainer-panel-feedback muted", role: "status" });
   const rows = shortcuts.map(({ label, key }) => {
     const trigger = button("触发", async () => {
@@ -1470,59 +1481,76 @@ function trainerPanelTab(current) {
       } catch (error) {
         feedback.textContent = String(error);
       } finally {
-        trigger.disabled = !session?.background;
+        trigger.disabled = !session?.ready || !session.background;
       }
     }, "secondary");
-    trigger.disabled = !session?.background;
+    trigger.disabled = !session?.ready || !session.background;
     trigger.setAttribute("aria-label", "触发" + label);
     return h("li", "trainer-shortcut", h("span", null, label), h("kbd", "kbd", "Num " + key), trigger);
   });
-  const guidance = independent ? "停止原窗口后即可在后台启动。"
+  const guidance = session && !session.ready ? "已启动，正在等待原窗口…"
+    : independent ? "关闭原窗口后即可使用后台启动。"
     : outdated && !session ? "请先更新或切换到最新版本。"
       : adminRequired && !session ? "在 Windows 中右键 TrainerDock，选择「以管理员身份运行」，即可使用后台控制。"
         : shortcuts.length ? "打开 Num Lock 后可在这里触发快捷键。功能状态与数值请在原窗口查看。"
-          : "使用修改器自己的快捷键。点「显示原窗口」可以查看全部功能。";
+          : session?.background ? "点「显示原窗口」可以查看全部功能。" : null;
   return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
-    h("div", "trainer-panel-header",
-      h("div", null, h("h3", null, title), h("p", { class: "muted", role: "status" }, status)),
-      controls),
-    h("p", "trainer-panel-guidance muted", guidance),
+    guidance ? h("p", { class: "trainer-panel-guidance muted", role: "status" }, guidance) : null,
     rows.length ? h("ul", "trainer-shortcuts", rows) : null,
     feedback);
 }
 
-function filesTab(trainer) {
-  const body = h("div");
+function detailFileCard(trainer, file, version) {
+  const hash = h("div", "mono muted file-hash");
+  const result = verified.get(trainer.id + ":" + file.key);
+  if (result) hash.textContent = result.sha256;
+  const runningNow = isRunning(file);
+  return h("div", "file-card",
+    h("div", "detail-file-header",
+      h("div", null, h("strong", null, file.name),
+        h("div", "detail-version-meta muted", [version?.date, fmtBytes(file.size)].filter(Boolean).join(" · "))),
+      h("span", "tag " + (runningNow ? "tag-green" : "tag-neutral"), runningNow ? "运行中" : "已下载")),
+    hash,
+    h("div", "row-actions",
+      button("打开位置", () => invoke("show_local_file", fileArgs(trainer.id, file)), "secondary", "folder"),
+      button("SHA-256", async () => {
+        const out = await invoke("verify_local", fileArgs(trainer.id, file));
+        verified.set(trainer.id + ":" + file.key, out);
+        hash.textContent = out.sha256 + (out.matches === true ? "  ✓ 与下载时一致" : out.matches === false ? "  ✕ 与下载时不一致" : "");
+        hash.className = "mono file-hash " + (out.matches === false ? "hash-bad" : out.matches === true ? "hash-ok" : "muted");
+      }, "secondary", "hash"),
+      button("删除", () => removeFile(trainer, file), "danger", "trash")));
+}
+
+function filesTab(current) {
+  const { trainer, history, historyError } = current;
   const files = localFiles(trainer.id);
-  body.append(h("h3", { style: "margin:0 0 8px;font-size:13px" }, "本地文件"));
-  if (!files.length) body.append(h("p", "muted", "还没有下载这个修改器。"));
-  for (const file of files) {
-    const hash = h("div", "mono muted file-hash");
-    const result = verified.get(trainer.id + ":" + file.key);
-    if (result) hash.textContent = result.sha256;
-    const runningNow = isRunning(file);
-    const card = h("div", "file-card",
-      h("div", { style: "display:flex;justify-content:space-between;gap:10px;align-items:flex-start" },
-        h("div", { style: "min-width:0" }, h("strong", { style: "overflow-wrap:anywhere" }, file.name), h("div", { class: "muted", style: "font-size:11.5px" }, fmtBytes(file.size))),
-        h("span", "tag " + (runningNow ? "tag-green" : "tag-neutral"), runningNow ? "运行中" : /\.exe$/i.test(file.name) ? "可启动" : "压缩包")),
-      hash,
-      h("div", "row-actions", launchButton(trainer, file),
-        button("打开位置", () => invoke("show_local_file", fileArgs(trainer.id, file)), "secondary", "folder"),
-        button("SHA-256", async () => {
-          const out = await invoke("verify_local", fileArgs(trainer.id, file));
-          verified.set(trainer.id + ":" + file.key, out);
-          hash.textContent = out.sha256 + (out.matches === true ? "  ✓ 与下载时一致" : out.matches === false ? "  ✕ 与下载时不一致" : "");
-          hash.className = "mono file-hash " + (out.matches === false ? "hash-bad" : out.matches === true ? "hash-ok" : "muted");
-        }, "secondary", "hash"),
-        button("删除", () => removeFile(trainer, file), "danger", "trash")));
-    body.append(card);
-  }
-  return body;
+  const latest = latestVersions.get(trainer.id);
+  const latestFiles = latest ? files.filter((file) => file.key === latest.key) : files.slice(0, 1);
+  const olderFiles = files.filter((file) => !latestFiles.includes(file));
+  const listed = new Set();
+  const rows = (history || []).flatMap((version) => {
+    if (listed.has(version.key)) return [];
+    listed.add(version.key);
+    const downloaded = olderFiles.filter((file) => file.key === version.key);
+    return downloaded.length ? downloaded.map((file) => detailFileCard(trainer, file, version))
+      : [h("div", "history-version",
+        h("div", null, h("strong", null, version.name),
+          h("div", "detail-version-meta muted", [version.date, version.size].filter(Boolean).join(" · "))),
+        h("span", "tag tag-neutral", "未下载"))];
+  });
+  rows.push(...olderFiles.filter((file) => !listed.has(file.key)).map((file) => detailFileCard(trainer, file)));
+  const historyStatus = historyError ? "历史版本暂时无法读取。" : history ? "暂无历史版本。" : "正在读取历史版本…";
+  return h("div", null,
+    latestFiles.map((file) => detailFileCard(trainer, file)),
+    h("section", "detail-history", h("h3", null, "历史版本"),
+      rows, rows.length && !historyError ? null : h("p", "muted", historyStatus)));
 }
 
 function renderDetails() {
   if (!selection) return;
   const { trainer, tab, inline } = selection;
+  const file = detailFile(selection);
   const [statusLabel, statusClass] = statusOf(trainer.id);
   const fav = favorites.has(trainer.id);
   const art = cover(trainer);
@@ -1539,8 +1567,8 @@ function renderDetails() {
       trainer.updated ? h("span", "tag tag-neutral", "更新 " + trainer.updated) : null,
       trainer.options ? h("span", "tag tag-neutral", trainer.options + " 项功能") : null,
       (trainer.platforms || []).map((name) => h("span", "tag tag-neutral", name)))),
-    h("div", "row-actions", quickAction(trainer), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
-  const sections = [["files", "文件与启动"]];
+    h("div", "row-actions", detailActions(selection, file), button("官网原帖", () => invoke("open_source", { id: trainer.id }), "ghost", "folder")));
+  const sections = [["files", "详情"]];
   if (selection.panel && (selection.panel.session || localFiles(trainer.id).length || tab === "panel")) sections.push(["panel", "控制面板"]);
   const tabs = sections.length > 1 ? h("div", "drawer-tabs", sections.map(([key, label]) => {
     const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key) }, label);
@@ -1550,7 +1578,7 @@ function renderDetails() {
   const drawer = $("detail-drawer");
   const activeTab = tab === "panel" && selection.panel;
   const scroll = drawer.querySelector(".drawer-body")?.scrollTop ?? 0;
-  const body = h("div", "drawer-body", activeTab ? trainerPanelTab(selection) : filesTab(trainer));
+  const body = h("div", "drawer-body", activeTab ? trainerPanelTab(selection, file) : filesTab(selection));
   drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
   const focusedShortcut = activeTab && drawer.contains(document.activeElement)
     ? document.activeElement.getAttribute("aria-label") : null;

@@ -608,6 +608,14 @@ table.data-table tr { transition: background .12s; }
 .drawer-title h2 { margin: 0 0 4px; font-size: 18px; }
 .file-card { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-input); padding: 12px; margin-bottom: 10px; }
 .file-card .row-actions { justify-content: flex-start; margin-top: 10px; }
+.detail-history:not(:first-child) { margin-top: 18px; }
+.detail-history h3 { margin: 0 0 8px; font-size: 13px; }
+.detail-history p { margin: 0; }
+.history-version, .detail-file-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.history-version { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+:is(.history-version, .detail-file-header) > div { min-width: 0; overflow-wrap: anywhere; }
+:is(.history-version, .detail-file-header) .tag { flex-shrink: 0; }
+.detail-version-meta { font-size: 11.5px; }
 .hash-ok { color: var(--green); }
 .hash-bad { color: var(--red); }
 
@@ -844,14 +852,7 @@ table.data-table tr { transition: background .12s; }
 .drawer-with-panel .drawer-hero .cover-wrap { max-height: clamp(64px, 15vh, 135px); }
 .drawer-with-panel .drawer-body { min-height: 0; }
 .trainer-panel { container-type: inline-size; }
-.trainer-panel-header {
-  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-  gap: 10px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
-}
-.trainer-panel-header h3 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
-.trainer-panel-header p { margin: 4px 0 0; }
-.trainer-panel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.trainer-panel-guidance { margin: 12px 0; }
+.trainer-panel-guidance { margin: 0 0 12px; }
 .trainer-panel :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .trainer-shortcuts {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -864,7 +865,7 @@ table.data-table tr { transition: background .12s; }
 }
 .trainer-shortcut > span { overflow-wrap: anywhere; }
 .trainer-shortcut .kbd { white-space: nowrap; color: var(--text-secondary); }
-.trainer-shortcut .btn, .trainer-panel-actions .btn { min-height: 32px; }
+.trainer-shortcut .btn { min-height: 32px; }
 .trainer-panel-feedback { margin: 10px 0 0; }
 .trainer-panel-feedback:empty { margin: 0; }
 @container (max-width: 510px) {

@@ -59,6 +59,7 @@ impl LatestVersions {
 struct Details {
     trainer: Trainer,
     latest_version: Option<Version>,
+    history: Vec<Version>,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -78,17 +79,24 @@ async fn search(query: String, page: u32, state: State<'_, Store>) -> Result<Cat
 #[tauri::command]
 async fn details(
     id: u64,
+    include_history: Option<bool>,
     state: State<'_, Store>,
     latest: State<'_, LatestVersions>,
 ) -> Result<Details, String> {
     let (client, _) = state.snapshot()?;
     let trainer = catalog::load_trainer(&client, id).await?;
     let (versions, _) = catalog::versions(&client, &trainer).await?;
-    let latest_version = versions.into_iter().next();
+    let mut versions = versions.into_iter();
+    let latest_version = versions.next();
     latest.remember(id, latest_version.as_ref());
     Ok(Details {
         trainer,
         latest_version,
+        history: if include_history.unwrap_or(false) {
+            versions.collect()
+        } else {
+            Vec::new()
+        },
     })
 }
 
