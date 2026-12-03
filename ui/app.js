@@ -45,7 +45,6 @@ let searchTimer;
 let scanning;
 let checking;
 let scanAttempted = false;
-let lastSync = "";
 
 try {
   for (const entry of JSON.parse(localStorage.getItem(storageKey) || "[]")) {
@@ -270,11 +269,10 @@ function closeNotifications() {
 
 /* ----------------------------------------------------------- menu & modal */
 
-function openMenu(event, items, anchor = null) {
+function openMenu(event, items) {
   event.preventDefault();
   event.stopPropagation();
   closeNotifications();
-  closeMenu();
   const menu = $("ctx-menu");
   menu.replaceChildren();
   for (const item of items) {
@@ -285,26 +283,19 @@ function openMenu(event, items, anchor = null) {
     const node = h("button", { class: item.danger ? "danger" : "", role: "menuitem", type: "button" }, h("span", null, item.label));
     node.addEventListener("click", () => {
       closeMenu();
-      anchor?.focus();
       Promise.resolve().then(item.action).catch((error) => notify(String(error), "error"));
     });
     menu.append(node);
   }
   menu.classList.add("open");
-  const rect = (anchor || event.target).getBoundingClientRect();
-  const x = anchor ? rect.right - menu.offsetWidth : event.clientX || rect.left;
-  const y = anchor ? rect.bottom + 6 : event.clientY || rect.bottom;
-  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + "px";
+  const x = event.clientX || event.target.getBoundingClientRect().left;
+  const y = event.clientY || event.target.getBoundingClientRect().bottom;
+  menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + "px";
   menu.style.top = Math.min(y, window.innerHeight - menu.offsetHeight - 8) + "px";
-  if (anchor) {
-    anchor.setAttribute("aria-expanded", "true");
-    menu.querySelector("button")?.focus();
-  }
 }
 
 function closeMenu() {
   $("ctx-menu").classList.remove("open");
-  $("refresh-menu").setAttribute("aria-expanded", "false");
 }
 
 function openModal({ title, sub, body, footer, size, brand = false, dismissible = true }) {
@@ -571,7 +562,6 @@ function quickAction(trainer) {
 async function loadCatalog(page = 1) {
   const sequence = ++searchSequence;
   catalog = { trainers: [], page, hasNext: false, loading: true };
-  $("titlebar-sync-time").textContent = "正在读取";
   $("status-dot").classList.remove("offline");
   render();
   try {
@@ -580,12 +570,9 @@ async function loadCatalog(page = 1) {
     if (sequence !== searchSequence) return;
     catalog = { ...result, page, loading: false };
     for (const trainer of result.trainers) metadata.set(trainer.id, trainer);
-    lastSync = new Date().toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
-    $("titlebar-sync-time").textContent = "已同步 " + lastSync;
   } catch (error) {
     if (sequence !== searchSequence) return;
     catalog = { ...catalog, loading: false, error: String(error) };
-    $("titlebar-sync-time").textContent = "连接失败";
     $("status-dot").classList.add("offline");
   }
   if (view === "catalog") render();
@@ -593,8 +580,7 @@ async function loadCatalog(page = 1) {
 
 function refreshCatalog() {
   clearTimeout(searchTimer);
-  if (view !== "catalog" || selection) switchView("catalog");
-  $("main-content").scrollTop = 0;
+  switchView("catalog");
   return loadCatalog();
 }
 
@@ -1654,30 +1640,8 @@ $("btn-notif").onclick = (event) => {
   openNotifications();
 };
 $("btn-collapse").onclick = toggleSidebar;
-$("refresh-menu").onclick = (event) => {
-  const control = event.currentTarget;
-  if (control.getAttribute("aria-expanded") === "true") {
-    closeMenu();
-    return;
-  }
-  openMenu(event, [
-    { label: "刷新发现页", action: refreshCatalog },
-    appUpdate
-      ? { label: "查看 v" + appUpdate.version + " 更新", action: showAppUpdate }
-      : { label: "检查应用更新", action: () => checkForAppUpdate(true) }
-  ], control);
-};
-$("ctx-menu").addEventListener("keydown", (event) => {
-  const control = $("refresh-menu");
-  if (control.getAttribute("aria-expanded") !== "true") return;
-  if (event.key === "Tab") {
-    closeMenu();
-    control.focus();
-  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    (event.target.nextElementSibling || event.target.previousElementSibling)?.focus();
-  }
-});
+$("refresh-catalog").onclick = refreshCatalog;
+$("app-update").onclick = showAppUpdate;
 $("notif-popover").addEventListener("click", (event) => event.stopPropagation());
 document.addEventListener("click", () => {
   closeMenu();
@@ -1768,10 +1732,12 @@ async function checkForAppUpdate(manual = false) {
   appUpdateChecking = true;
   try {
     appUpdate = await invoke("check_app_update");
-    const control = $("refresh-menu");
-    $("app-update-dot").hidden = !appUpdate;
-    control.title = appUpdate ? "刷新与更新（v" + appUpdate.version + " 可用）" : "刷新与更新";
-    control.setAttribute("aria-label", control.title);
+    const control = $("app-update");
+    control.hidden = !appUpdate;
+    if (appUpdate) {
+      control.title = "更新到 v" + appUpdate.version;
+      control.setAttribute("aria-label", control.title);
+    }
     if (manual && !appUpdate) notify("TrainerDock 已是最新版本。", "success");
   } catch (error) {
     if (manual) notify(String(error), "error");
@@ -1788,9 +1754,9 @@ async function showAppUpdate() {
   const { version, notes } = appUpdate;
   promptedAppUpdateVersion = version;
   appUpdateInstalling = true;
-  const control = $("refresh-menu");
-  const restoreFocus = document.activeElement === control || $("ctx-menu").contains(document.activeElement);
-  closeMenu();
+  const control = $("app-update");
+  const restoreFocus = document.activeElement === control;
+  control.disabled = true;
   try {
     const changes = (notes ?? "").split(/\r?\n/)
       .map((line) => line.trim().replace(/^[-*]\s+/, "")).filter(Boolean);
@@ -1850,6 +1816,7 @@ async function showAppUpdate() {
     }
   } finally {
     appUpdateInstalling = false;
+    control.disabled = false;
     if (restoreFocus) control.focus();
   }
 }
@@ -1861,10 +1828,8 @@ document.addEventListener("keydown", (event) => {
       if (!$("modal").querySelector(".modal-close")?.hidden) closeModal();
     }
     else if ($("ctx-menu").classList.contains("open") || $("notif-popover").classList.contains("open")) {
-      const fromRefresh = $("refresh-menu").getAttribute("aria-expanded") === "true";
       closeMenu();
       closeNotifications();
-      if (fromRefresh) $("refresh-menu").focus();
     } else closeDetails();
   }
   if ((event.ctrlKey || event.metaKey) && key === "k") {
@@ -1889,7 +1854,6 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "F5") {
     event.preventDefault();
-    closeMenu();
     void refreshCatalog();
   }
 });
