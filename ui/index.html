@@ -24,10 +24,10 @@
       </div>
       <div class="toolbar-area">
         <div class="topbar" data-tauri-drag-region>
-          <div class="search-wrap" id="search-wrap">
-            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <div class="search-wrap" id="search-wrap" role="search">
+            <button class="search-icon" id="search-submit" type="button" aria-label="搜索" title="搜索（Enter）"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
             <input id="global-search" class="search-input" type="text" placeholder="搜索游戏名称（支持中文名与简称）" aria-label="搜索游戏名称" maxlength="120" />
-            <button class="search-clear" id="search-clear" aria-label="清空搜索">✕</button>
+            <button class="search-clear" id="search-clear" type="button" aria-label="清空搜索">✕</button>
             <span class="search-kbd">Ctrl K</span>
           </div>
           <div class="topbar-actions">

@@ -82,8 +82,8 @@ pub struct Version {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct TrainerOption {
-    key: String,
-    label: String,
+    pub key: String,
+    pub label: String,
 }
 
 impl From<Post> for Trainer {

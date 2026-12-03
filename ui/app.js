@@ -41,7 +41,7 @@ let prefs = null;
 let selection = null;
 let drawerTrigger = null;
 let searchSequence = 0;
-let searchTimer;
+let catalogQuery = "";
 let scanning;
 let checking;
 let scanAttempted = false;
@@ -418,7 +418,7 @@ function openAbout() {
     body: h("p", "about-description", "FLiNG Trainer 的第三方客户端，仅限单机或离线游戏使用。修改器版权归原作者所有。"),
     footer: [
       button("FLiNG 官网", () => invoke("open_home"), "secondary", "folder"),
-      button("检查应用更新", () => { closeModal(); return checkForAppUpdate(true); }, "primary", "refresh")
+      button("检查应用更新", () => checkForAppUpdate(true), "primary", "refresh")
     ]
   });
 }
@@ -623,7 +623,7 @@ async function loadCatalog(page = 1) {
   $("status-dot").classList.remove("offline");
   render();
   try {
-    const terms = searchTerms($("global-search").value.trim());
+    const terms = searchTerms(catalogQuery);
     const results = await Promise.allSettled(terms.map((query) => invoke("search", { query, page })));
     if (sequence !== searchSequence) return;
     const found = results.filter((result) => result.status === "fulfilled").map((result) => result.value);
@@ -641,7 +641,6 @@ async function loadCatalog(page = 1) {
 }
 
 function refreshCatalog() {
-  clearTimeout(searchTimer);
   switchView("catalog");
   return loadCatalog();
 }
@@ -737,7 +736,7 @@ function renderCatalog() {
       : catalog.trainers;
   if (!trainers.length) {
     section.append(empty(catalogFilter === "favorites" ? "还没有收藏的修改器" : catalogFilter === "owned" ? "还没有下载过修改器" : "没有找到修改器",
-      $("global-search").value ? button("清空搜索", clearSearch, "secondary") : null));
+      catalogQuery ? button("清空搜索", clearSearch, "secondary") : null));
     return section;
   }
   if (viewMode === "list") {
@@ -759,13 +758,18 @@ function renderCatalog() {
   return section;
 }
 
-function clearSearch() {
-  $("global-search").value = "";
-  $("search-wrap").classList.remove("has-value");
-  searchSequence++;
+function submitSearch() {
+  catalogQuery = $("global-search").value.trim();
   catalogFilter = "all";
-  if (view !== "catalog") switchView("catalog");
-  void loadCatalog();
+  return refreshCatalog();
+}
+
+function clearSearch() {
+  const input = $("global-search");
+  input.value = "";
+  $("search-wrap").classList.remove("has-value");
+  input.focus();
+  return submitSearch();
 }
 
 /* ----------------------------------------------------------------- library */
@@ -919,12 +923,29 @@ async function scanGames(manual = false) {
   render();
 }
 
+function showUpdateCheck(title) {
+  const status = h("p", { class: "muted", role: "status" }, "正在检查更新…");
+  openModal({ title, body: status });
+  return status;
+}
+
+function showUpdateCheckResult(title, message) {
+  openModal({
+    title,
+    body: h("p", "muted", message),
+    footer: [button("知道了", closeModal, "primary")]
+  });
+}
+
 async function checkUpdates(quiet = false) {
   if (checking) return checking;
+  const status = quiet ? null : showUpdateCheck("检查修改器更新");
   checking = (async () => {
     await refreshLibrary();
+    if (localError) return "无法读取本地修改器库，请重试。";
     const ids = Object.keys(filesByGame).map(Number);
     let failed = 0;
+    let found = 0;
     let index = 0;
     await Promise.all(Array.from({ length: Math.min(3, ids.length) }, async () => {
       while (index < ids.length) {
@@ -933,6 +954,7 @@ async function checkUpdates(quiet = false) {
           const data = await invoke("details", { id });
           metadata.set(id, data.trainer);
           markLatest(id, data.latestVersion);
+          if (updates.has(id)) found++;
         } catch {
           failed++;
         }
@@ -946,13 +968,21 @@ async function checkUpdates(quiet = false) {
         if (trainer) addNotice("update:" + id + latest.key, "update", labelFor(trainer) + " 有新版本", latest.name, () => openDetails(trainer));
       }
     }
-    if (failed && !quiet) notify(failed + " 款修改器暂时无法检查更新。", "error");
-    else if (!quiet) notify(updates.size ? "发现 " + updates.size + " 款修改器有新版。" : "已是最新版本。", "success");
+    if (!ids.length) return "库中没有已下载的修改器。";
+    if (failed === ids.length) return "暂时无法检查修改器更新，请稍后重试。";
+    const summary = found ? "发现 " + found + " 款修改器有新版，可在库中更新。" : "未发现可用的新版。";
+    return failed ? summary + "另有 " + failed + " 款暂时无法检查。" : summary;
   })();
   render();
-  await checking;
-  checking = null;
-  render();
+  try {
+    const result = await checking;
+    if (status?.isConnected && $("modal-backdrop").classList.contains("open")) {
+      showUpdateCheckResult("修改器更新检查结果", result);
+    }
+  } finally {
+    checking = null;
+    render();
+  }
 }
 
 function libraryRow(id) {
@@ -1370,7 +1400,7 @@ async function loadDetails(current) {
   }
   if (selection === current) {
     renderDetails();
-    if (current.tab === "options" && !current.translationAttempted) void translateOptions(current);
+    if (current.tab !== "files" && !current.translationAttempted) void translateOptions(current);
   }
 }
 
@@ -1406,7 +1436,7 @@ function setDrawerTab(tab) {
   $("detail-drawer").querySelector(".drawer-body").scrollTop = 0;
   renderDetails();
   if (tab === "panel") void refreshTrainerPanel(current);
-  if (tab === "options" && !current.translationAttempted) void translateOptions(current);
+  if (tab !== "files" && !current.translationAttempted) void translateOptions(current);
 }
 
 async function refreshTrainerPanel(current) {
@@ -1420,6 +1450,7 @@ async function refreshTrainerPanel(current) {
       previous?.background === next?.background && previous?.rootId === next?.rootId && previous?.key === next?.key) return;
   if (panel === current.panel) return;
   current.panel = panel;
+  if (!next || previous?.key !== next.key || previous?.rootId !== next.rootId) current.panelFeedback = "";
   renderDetails();
 }
 
@@ -1484,40 +1515,57 @@ function detailActions(current, file) {
 
 function trainerPanelTab(current, file) {
   const { trainer, panel } = current;
-  const { session, versionKey, hostElevated } = panel;
+  const { session, hostElevated } = panel;
   const executable = file && /\.exe$/i.test(file.name) ? file : null;
-  const mapped = (session?.key || file?.key) === versionKey;
-  const shortcuts = mapped ? panel.shortcuts : [];
-  const adminRequired = needsAdmin(panel, file) && !hostElevated;
-  const outdated = file && oldVersion(trainer.id, file);
-  const independent = !session && executable && isRunning(executable);
-  const feedback = h("p", { class: "trainer-panel-feedback muted", role: "status" });
+  const shortcuts = session?.shortcuts || [];
+  let emptyMessage;
+  if (!session) {
+    emptyMessage = executable && isRunning(executable) ? "请先关闭原窗口，再点「启动」。"
+      : file && oldVersion(trainer.id, file) ? "请更新修改器后再启动。"
+        : !file ? "请先下载修改器。"
+          : !executable ? "请先解压修改器。"
+            : needsAdmin(panel, file) && !hostElevated ? "请以管理员身份打开 TrainerDock，再启动修改器。"
+              : "请启动修改器";
+  } else if (!session.ready) {
+    emptyMessage = "正在等待修改器窗口…";
+  } else if (!shortcuts.length) {
+    emptyMessage = "当前版本暂无可用的快捷键，请点击「显示原窗口」。";
+  }
+  if (emptyMessage) {
+    return h("section", { class: "trainer-panel-empty", "aria-label": "修改器控制面板" },
+      h("p", { class: "muted", role: "status" }, emptyMessage));
+  }
+
+  const feedback = h("p", { class: "trainer-panel-feedback muted", role: "status" }, current.panelFeedback);
   const rows = shortcuts.map(({ label, key }) => {
-    const trigger = button("触发", async () => {
-      trigger.disabled = true;
+    const name = translatedOptions.get(label) || label;
+    const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
+    const action = isToggle ? "切换" : "执行";
+    const control = button(isToggle ? h("span", { class: "trainer-switch-track", "aria-hidden": "true" }) : action, async () => {
+      control.disabled = true;
       try {
         await invoke("trigger_trainer_panel_shortcut", { id: trainer.id, key });
-        feedback.textContent = "已发送 Num " + key + "。";
+        current.panelFeedback = "已发送 " + key + "。";
       } catch (error) {
-        feedback.textContent = String(error);
+        current.panelFeedback = String(error);
       } finally {
-        trigger.disabled = !session?.ready || !session.background;
+        feedback.textContent = current.panelFeedback;
+        control.disabled = !session.background;
       }
     }, "secondary");
-    trigger.disabled = !session?.ready || !session.background;
-    trigger.setAttribute("aria-label", "触发" + label);
-    return h("li", "trainer-shortcut", h("span", null, label), h("kbd", "kbd", "Num " + key), trigger);
+    control.disabled = !session.background;
+    control.dataset.shortcut = key;
+    control.title = action + "「" + name + "」";
+    control.setAttribute("aria-label", action + " " + name + "（" + key + "）");
+    if (isToggle) control.classList.add("trainer-switch");
+    return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), h("kbd", "kbd", key), control);
   });
-  const guidance = session && !session.ready ? "已启动，正在等待原窗口…"
-    : independent ? "关闭原窗口后即可使用后台启动。"
-    : outdated && !session ? "请先更新或切换到最新版本。"
-      : adminRequired && !session ? "在 Windows 中右键 TrainerDock，选择「以管理员身份运行」，即可使用后台控制。"
-        : shortcuts.length ? "打开 Num Lock 后可在这里触发快捷键。功能状态与数值请在原窗口查看。"
-          : session?.background ? "点「显示原窗口」可以查看全部功能。" : null;
+  const guidance = session.background
+    ? "可按原快捷键或点击卡片右侧。实时开关状态和数值可在原窗口查看。"
+    : "点击「转入后台」后可使用面板内的按钮。";
   return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
-    guidance ? h("p", { class: "trainer-panel-guidance muted", role: "status" }, guidance) : null,
-    rows.length ? h("ul", "trainer-shortcuts", rows) : null,
-    feedback);
+    h("p", "trainer-panel-guidance muted", guidance), feedback,
+    h("ul", "trainer-shortcuts", rows));
 }
 
 function detailVersionHeading(name, date, size, isLatest) {
@@ -1594,6 +1642,7 @@ async function translateOptions(current) {
     current.translatingOptions = false;
     current.translationAttempted = true;
     updateList();
+    if (selection === current && current.tab === "panel") renderDetails();
   }
 }
 
@@ -1675,29 +1724,29 @@ function renderDetails() {
   const focusedFavorite = drawer.contains(document.activeElement) && document.activeElement.classList.contains("drawer-favorite");
   const focusedTab = drawer.contains(document.activeElement) && document.activeElement.dataset.detailTab;
   const focusedShortcut = activeTab && drawer.contains(document.activeElement)
-    ? document.activeElement.getAttribute("aria-label") : null;
+    ? document.activeElement.dataset.shortcut : null;
   drawer.replaceChildren(hero, title, tabs, body);
   if (focusedFavorite) {
     favorite.focus({ preventScroll: true });
   } else if (focusedTab) {
     tabs.querySelector(`[data-detail-tab="${tab}"]`)?.focus({ preventScroll: true });
   } else if (focusedShortcut) {
-    [...body.querySelectorAll("button[aria-label]")].find((node) => node.getAttribute("aria-label") === focusedShortcut)?.focus({ preventScroll: true });
+    [...body.querySelectorAll("button[data-shortcut]")].find((node) => node.dataset.shortcut === focusedShortcut)?.focus({ preventScroll: true });
   }
   body.scrollTop = scroll;
 }
 
 /* -------------------------------------------------------------------- init */
 
-$("global-search").oninput = (event) => {
-  if (event.isComposing) return;
-  clearTimeout(searchTimer);
-  searchSequence++;
-  catalogFilter = "all";
+$("global-search").oninput = () => {
   $("search-wrap").classList.toggle("has-value", $("global-search").value.length > 0);
-  if (view !== "catalog") switchView("catalog");
-  searchTimer = setTimeout(() => void loadCatalog(), 320);
 };
+$("global-search").onkeydown = (event) => {
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || event.repeat) return;
+  event.preventDefault();
+  void submitSearch();
+};
+$("search-submit").onclick = submitSearch;
 $("search-clear").onclick = clearSearch;
 for (const tab of document.querySelectorAll(".nav-item[data-tab]")) tab.onclick = () => switchView(tab.dataset.tab);
 $("drawer-backdrop").onclick = (event) => {
@@ -1806,28 +1855,39 @@ if (appWindow) {
 let appUpdate;
 let promptedAppUpdateVersion;
 let appUpdateInstalling = false;
-let appUpdateChecking = false;
+let appUpdateChecking;
 
 async function checkForAppUpdate(manual = false) {
-  if (appUpdateChecking || appUpdateInstalling || document.hidden) return;
-  appUpdateChecking = true;
+  if (appUpdateInstalling || (!manual && (appUpdateChecking || document.hidden))) return;
+  const status = manual ? showUpdateCheck("检查应用更新") : null;
+  appUpdateChecking ??= invoke("check_app_update").finally(() => { appUpdateChecking = null; });
   try {
-    appUpdate = await invoke("check_app_update");
+    appUpdate = await appUpdateChecking;
     const control = $("app-update");
     control.hidden = !appUpdate;
     if (appUpdate) {
       control.title = "更新到 v" + appUpdate.version;
       control.setAttribute("aria-label", control.title);
     }
-    if (manual && !appUpdate) notify("TrainerDock 已是最新版本。", "success");
   } catch (error) {
-    if (manual) notify(String(error), "error");
     console.warn(error);
+    if (status?.isConnected && $("modal-backdrop").classList.contains("open")) {
+      showUpdateCheckResult("检查应用更新失败", "暂时无法检查应用更新，请稍后重试。");
+    }
     return;
-  } finally {
-    appUpdateChecking = false;
   }
-  if (appUpdate && (manual || appUpdate.version !== promptedAppUpdateVersion)) await showAppUpdate();
+  if (manual) {
+    if (!status.isConnected || !$("modal-backdrop").classList.contains("open")) return;
+    if (!appUpdate) {
+      const message = prefs?.version ? "当前版本为 v" + prefs.version + "。" : "当前安装的版本已是最新版。";
+      showUpdateCheckResult("已是最新版本", message);
+      return;
+    }
+    closeModal();
+    await showAppUpdate();
+  } else if (appUpdate && appUpdate.version !== promptedAppUpdateVersion) {
+    await showAppUpdate();
+  }
 }
 
 async function showAppUpdate() {

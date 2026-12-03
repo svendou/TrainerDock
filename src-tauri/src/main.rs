@@ -467,12 +467,20 @@ async fn launch_trainer(
     let (client, roots) = state.snapshot()?;
     let fresh = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let trainer = catalog::load_trainer(&client, id).await?;
-        let (versions, _) = catalog::versions(&client, &trainer).await?;
-        Ok::<_, String>(versions.into_iter().next())
+        let (versions, options) = if panel_mode {
+            catalog::versions_and_options(&client, &trainer).await?
+        } else {
+            (catalog::versions(&client, &trainer).await?.0, Vec::new())
+        };
+        Ok::<_, String>((versions.into_iter().next(), options))
     })
     .await;
-    if let Ok(Ok(version)) = fresh {
+    let mut panel_options = Vec::new();
+    if let Ok(Ok((version, options))) = fresh {
         latest.remember(id, version.as_ref());
+        if version.is_some_and(|version| version.key == key) {
+            panel_options = options;
+        }
     }
     if let Some(mut version) = latest.get(id).filter(|version| version.key != key) {
         version.downloaded = false;
@@ -498,7 +506,7 @@ async fn launch_trainer(
     }
     if panel_mode {
         let app = app.clone();
-        let shortcuts = profile.map_or(&[][..], |profile| profile.shortcuts);
+        let shortcuts = panel::shortcuts(panel_options, profile);
         blocking(move || {
             app.state::<panel::Panel>()
                 .start(&file, root_id, id, key, shortcuts)
@@ -522,7 +530,6 @@ struct PanelInfo {
     title: Option<&'static str>,
     requires_admin: bool,
     host_elevated: bool,
-    shortcuts: &'static [panel::Shortcut],
     session: Option<panel::Session>,
 }
 
@@ -538,7 +545,6 @@ async fn trainer_panel(id: u64, app: AppHandle) -> Result<Option<PanelInfo>, Str
             title: profile.map(|profile| profile.title),
             requires_admin: profile.is_some_and(|profile| profile.requires_admin),
             host_elevated: system::is_elevated(),
-            shortcuts: profile.map_or(&[][..], |profile| profile.shortcuts),
             session: app.state::<panel::Panel>().session(id)?,
         }))
     })
@@ -558,9 +564,9 @@ async fn set_trainer_panel_background(
 async fn trigger_trainer_panel_shortcut(
     window: tauri::WebviewWindow,
     id: u64,
-    key: u16,
+    key: String,
 ) -> Result<(), String> {
-    blocking(move || window.state::<panel::Panel>().trigger(&window, id, key)).await
+    blocking(move || window.state::<panel::Panel>().trigger(&window, id, &key)).await
 }
 
 /// Lowercase image names of all running processes; the UI matches them with

@@ -9,7 +9,7 @@ pub struct Profile {
     pub version_key: &'static str,
     pub title: &'static str,
     pub requires_admin: bool,
-    pub shortcuts: &'static [Shortcut],
+    pub shortcuts: &'static [ProfileShortcut],
     names: &'static [&'static str],
 }
 
@@ -48,85 +48,190 @@ pub fn profile(id: u64) -> Option<Profile> {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
-pub struct Shortcut {
+#[derive(Clone, Copy)]
+pub struct ProfileShortcut {
     label: &'static str,
     key: u16,
 }
 
-pub const SHORTCUTS: [Shortcut; 8] = [
-    Shortcut {
+#[derive(Clone, Serialize)]
+pub struct Shortcut {
+    label: String,
+    key: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Chord {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    numpad: bool,
+    key: char,
+}
+
+fn parse_chord(key: &str) -> Option<Chord> {
+    let mut chord = Chord {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        numpad: false,
+        key: ' ',
+    };
+    let mut suffix = key;
+    while !suffix.starts_with("Num ") {
+        let Some((modifier, rest)) = suffix.split_once('+') else {
+            break;
+        };
+        match modifier.trim() {
+            "Ctrl" if !chord.ctrl => chord.ctrl = true,
+            "Alt" if !chord.alt => chord.alt = true,
+            "Shift" if !chord.shift => chord.shift = true,
+            _ => return None,
+        }
+        suffix = rest.trim_start();
+    }
+    if let Some(numpad_key) = suffix.strip_prefix("Num ") {
+        chord.numpad = true;
+        suffix = numpad_key.trim();
+    }
+    let mut chars = suffix.chars();
+    let key = chars.next()?;
+    if chars.next().is_some()
+        || !(key.is_ascii_digit()
+            || chord.numpad && matches!(key, '.' | '+' | '-' | '–' | '−' | '*' | '/'))
+    {
+        return None;
+    }
+    chord.key = if matches!(key, '–' | '−') {
+        '-'
+    } else {
+        key
+    };
+    Some(chord)
+}
+
+pub fn shortcuts(
+    options: Vec<crate::catalog::TrainerOption>,
+    profile: Option<Profile>,
+) -> Vec<Shortcut> {
+    let mut chords = Vec::new();
+    let mut shortcuts = Vec::new();
+    for option in options {
+        let Some(chord) = parse_chord(&option.key) else {
+            continue;
+        };
+        if chords.contains(&chord) {
+            continue;
+        }
+        chords.push(chord);
+        shortcuts.push(Shortcut {
+            label: option.label,
+            key: option.key,
+        });
+    }
+    if shortcuts.is_empty() {
+        if let Some(profile) = profile {
+            shortcuts.extend(profile.shortcuts.iter().map(|shortcut| Shortcut {
+                label: shortcut.label.to_owned(),
+                key: format!("Num {}", shortcut.key),
+            }));
+        }
+    }
+    shortcuts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_numpad_and_number_row_shortcuts() {
+        let numpad = parse_chord("Ctrl+Num /").unwrap();
+        assert!(numpad.ctrl && numpad.numpad);
+        assert_eq!(numpad.key, '/');
+        let number_row = parse_chord("Alt+1").unwrap();
+        assert!(number_row.alt && !number_row.numpad);
+        assert_eq!(number_row.key, '1');
+        assert_eq!(parse_chord("Alt+Num –"), parse_chord("Alt+Num -"));
+        assert_eq!(parse_chord("Num +").unwrap().key, '+');
+        assert!(parse_chord("Ctrl+Alt+Delete").is_none());
+        assert!(parse_chord("Alt+Alt+1").is_none());
+    }
+}
+
+pub const SHORTCUTS: [ProfileShortcut; 8] = [
+    ProfileShortcut {
         label: "无限生命",
         key: 1,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限能量",
         key: 2,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限战术充能",
         key: 3,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限体力与闪避",
         key: 4,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限弹药与无需换弹",
         key: 5,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "超级精准",
         key: 6,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "快速射击",
         key: 7,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "立即装填",
         key: 8,
     },
 ];
 
-const WUKONG_SHORTCUTS: [Shortcut; 10] = [
-    Shortcut {
+const WUKONG_SHORTCUTS: [ProfileShortcut; 10] = [
+    ProfileShortcut {
         label: "无敌模式／无视伤害判定",
         key: 1,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限生命",
         key: 2,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限法力",
         key: 3,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限气力",
         key: 4,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限棍势",
         key: 5,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限葫芦使用次数",
         key: 6,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "法术瞬间冷却",
         key: 7,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "变身瞬间冷却",
         key: 8,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限变身时间",
         key: 9,
     },
-    Shortcut {
+    ProfileShortcut {
         label: "无限化身技元气",
         key: 0,
     },
@@ -139,6 +244,7 @@ pub struct Session {
     key: String,
     ready: bool,
     background: bool,
+    shortcuts: Vec<Shortcut>,
 }
 
 #[cfg(windows)]
@@ -162,8 +268,9 @@ mod windows {
         UI::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, GetKeyState, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
-                KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_NUMPAD0, VK_RWIN,
-                VK_SHIFT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_ADD, VK_CONTROL, VK_DECIMAL, VK_DIVIDE,
+                VK_LWIN, VK_MENU, VK_MULTIPLY, VK_NUMLOCK, VK_NUMPAD0, VK_RWIN, VK_SHIFT,
+                VK_SUBTRACT,
             },
             WindowsAndMessaging::{
                 EnumWindows, GetForegroundWindow, GetWindow, GetWindowTextLengthW,
@@ -179,7 +286,7 @@ mod windows {
         id: u64,
         key: String,
         root_id: String,
-        shortcuts: &'static [Shortcut],
+        shortcuts: Vec<Shortcut>,
         background: Mutex<Background>,
     }
 
@@ -294,7 +401,7 @@ mod windows {
             root_id: String,
             id: u64,
             key: String,
-            shortcuts: &'static [Shortcut],
+            shortcuts: Vec<Shortcut>,
         ) -> Result<(), String> {
             let mut active = self.active()?;
             if active.is_some() {
@@ -378,6 +485,7 @@ mod windows {
                         key: process.key.clone(),
                         ready: !windows.main.is_null(),
                         background: windows.visible.is_empty(),
+                        shortcuts: process.shortcuts.clone(),
                     }
                 }))
         }
@@ -445,17 +553,18 @@ mod windows {
             &self,
             host: &tauri::WebviewWindow,
             id: u64,
-            key: u16,
+            key: &str,
         ) -> Result<(), String> {
             let active = self.active()?;
             let process = active
                 .as_ref()
                 .filter(|process| process.id == id)
                 .ok_or("修改器已退出。")?;
-            let shortcut = process
+            let chord = process
                 .shortcuts
                 .iter()
                 .find(|shortcut| shortcut.key == key)
+                .and_then(|shortcut| parse_chord(&shortcut.key))
                 .ok_or("这个快捷键尚未适配。")?;
             let windows = process.windows();
             if windows.main.is_null() {
@@ -469,7 +578,7 @@ mod windows {
                 if !windows.visible.is_empty() {
                     return Err("请先将原窗口转入后台，再从控制面板触发。".into());
                 }
-                if GetKeyState(i32::from(VK_NUMLOCK)) & 1 == 0 {
+                if chord.numpad && GetKeyState(i32::from(VK_NUMLOCK)) & 1 == 0 {
                     return Err("请先打开 Num Lock。".into());
                 }
                 if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
@@ -478,21 +587,58 @@ mod windows {
                 {
                     return Err("请松开 Ctrl、Shift、Alt 或 Windows 键后重试。".into());
                 }
-                let mut events = [INPUT::default(); 2];
-                for (event, flags) in events.iter_mut().zip([0, KEYEVENTF_KEYUP]) {
-                    event.r#type = INPUT_KEYBOARD;
-                    event.Anonymous.ki = KEYBDINPUT {
-                        wVk: VK_NUMPAD0 + shortcut.key,
-                        dwFlags: flags,
+                let vk = match chord.key {
+                    '.' => VK_DECIMAL,
+                    '+' => VK_ADD,
+                    '-' => VK_SUBTRACT,
+                    '*' => VK_MULTIPLY,
+                    '/' => VK_DIVIDE,
+                    digit if chord.numpad => VK_NUMPAD0 + (digit as u16 - b'0' as u16),
+                    digit => digit as u16,
+                };
+                let keys: Vec<_> = [
+                    chord.ctrl.then_some(VK_CONTROL),
+                    chord.alt.then_some(VK_MENU),
+                    chord.shift.then_some(VK_SHIFT),
+                    Some(vk),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                let input = |vk, flags| {
+                    let mut event = INPUT {
+                        r#type: INPUT_KEYBOARD,
                         ..Default::default()
                     };
-                }
+                    event.Anonymous.ki = KEYBDINPUT {
+                        wVk: vk,
+                        dwFlags: flags
+                            | if vk == VK_DIVIDE {
+                                KEYEVENTF_EXTENDEDKEY
+                            } else {
+                                0
+                            },
+                        ..Default::default()
+                    };
+                    event
+                };
+                let events: Vec<_> = keys
+                    .iter()
+                    .map(|&vk| input(vk, 0))
+                    .chain(keys.iter().rev().map(|&vk| input(vk, KEYEVENTF_KEYUP)))
+                    .collect();
                 let event_size = std::mem::size_of::<INPUT>() as i32;
-                let sent = SendInput(2, events.as_ptr(), event_size);
-                if sent == 1 {
-                    SendInput(1, events[1..].as_ptr(), event_size);
-                }
-                if sent != 2 {
+                let sent = SendInput(events.len() as u32, events.as_ptr(), event_size) as usize;
+                if sent != events.len() {
+                    let release_from = if sent < keys.len() {
+                        events.len() - sent
+                    } else {
+                        sent
+                    };
+                    let releases = &events[release_from..];
+                    if !releases.is_empty() {
+                        SendInput(releases.len() as u32, releases.as_ptr(), event_size);
+                    }
                     return Err("Windows 未能完整发送快捷键，请使用原窗口。".into());
                 }
             }
@@ -516,7 +662,7 @@ impl Panel {
         _: String,
         _: u64,
         _: String,
-        _: &'static [Shortcut],
+        _: Vec<Shortcut>,
     ) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
@@ -530,7 +676,7 @@ impl Panel {
     pub fn stop(&self, _: u64, _: &str, _: &str) -> Result<bool, String> {
         Ok(false)
     }
-    pub fn trigger(&self, _: &tauri::WebviewWindow, _: u64, _: u16) -> Result<(), String> {
+    pub fn trigger(&self, _: &tauri::WebviewWindow, _: u64, _: &str) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
 }
