@@ -565,7 +565,6 @@ table.data-table tr { transition: background .12s; }
   background: var(--bg-app);
   animation: none;
 }
-.drawer-back { padding: 10px clamp(12px, 1.85cqi, 32px); border-bottom: 1px solid var(--border); }
 .drawer-inline .drawer-hero .cover-wrap { aspect-ratio: auto; height: clamp(112px, 25dvh, 228px); }
 .drawer-inline .drawer-hero .trainer-cover { object-position: center 35%; }
 .drawer-inline .drawer-title, .drawer-inline .drawer-tabs, .drawer-inline .drawer-body {

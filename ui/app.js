@@ -1566,7 +1566,7 @@ function renderDetails() {
   const heroActions = h("div", { style: "display:flex;gap:6px;position:absolute;top:10px;right:10px;z-index:3" },
     iconButton("star", fav ? "取消收藏" : "收藏", () => toggleFavorite(trainer.id), "secondary"),
     iconButton("more", "更多操作", (event) => openTrainerMenu(event, trainer), "secondary"),
-    inline ? null : iconButton("x", "关闭 (Esc)", () => closeDetails(), "secondary"));
+    iconButton("x", inline ? "返回修改器库 (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
   art.style.position = "relative";
   const hero = h("div", "drawer-hero", art, heroActions);
   const title = h("div", "drawer-title", h("div", { style: "min-width:0" },
@@ -1591,9 +1591,7 @@ function renderDetails() {
   drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
   const focusedShortcut = activeTab && drawer.contains(document.activeElement)
     ? document.activeElement.getAttribute("aria-label") : null;
-  drawer.replaceChildren(
-    ...(inline ? [h("div", "drawer-back", button("返回修改器库", () => closeDetails(), "ghost"))] : []),
-    hero, title, tabs, body);
+  drawer.replaceChildren(hero, title, tabs, body);
   if (focusedShortcut) {
     [...body.querySelectorAll("button[aria-label]")].find((node) => node.getAttribute("aria-label") === focusedShortcut)?.focus({ preventScroll: true });
   }
