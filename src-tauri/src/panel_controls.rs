@@ -1,0 +1,231 @@
+use super::Control;
+use windows::{
+    core::{Interface, Result, BSTR},
+    Win32::{
+        Foundation::HWND,
+        System::{
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+                COINIT_MULTITHREADED,
+            },
+            Variant::VARIANT,
+        },
+        UI::Accessibility::*,
+    },
+};
+
+struct Apartment;
+
+impl Apartment {
+    fn enter() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+#[derive(Default)]
+struct Row {
+    key: String,
+    label: String,
+    toggle: Option<IUIAutomationTogglePattern>,
+    number: Option<IUIAutomationValuePattern>,
+    enabled: bool,
+    adjustable: bool,
+}
+
+fn rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        if let Ok(settings) = automation.cast::<IUIAutomation2>() {
+            settings.SetConnectionTimeout(1000)?;
+            settings.SetTransactionTimeout(1500)?;
+        }
+        let root = automation.ElementFromHandle(HWND(hwnd))?;
+        if root.CurrentProcessId()? as u32 != pid {
+            return Ok(Vec::new());
+        }
+        let request = automation.CreateCacheRequest()?;
+        for property in [
+            UIA_AutomationIdPropertyId,
+            UIA_NamePropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_ToggleToggleStatePropertyId,
+            UIA_ValueValuePropertyId,
+            UIA_ValueIsReadOnlyPropertyId,
+        ] {
+            request.AddProperty(property)?;
+        }
+        request.AddPattern(UIA_TogglePatternId)?;
+        request.AddPattern(UIA_ValuePatternId)?;
+        let ids = [
+            "m_label_hotkey",
+            "m_label_option_name",
+            "m_toggle_button",
+            "m_input",
+            "m_textbox",
+        ];
+        let conditions = ids
+            .iter()
+            .map(|id| {
+                automation
+                    .CreatePropertyCondition(
+                        UIA_AutomationIdPropertyId,
+                        &VARIANT::from(BSTR::from(*id)),
+                    )
+                    .map(Some)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let condition = automation.CreateOrConditionFromNativeArray(&conditions)?;
+        let elements = root.FindAllBuildCache(TreeScope_Descendants, &condition, &request)?;
+        let mut list: Vec<Row> = Vec::new();
+        for index in 0..elements.Length()? {
+            let node = elements.GetElement(index)?;
+            let id = node.CachedAutomationId()?.to_string();
+            if id == "m_label_hotkey" {
+                let key = node
+                    .CachedName()?
+                    .to_string()
+                    .replace("数字键", "Num")
+                    .replace("數字鍵", "Num");
+                list.push(Row {
+                    key,
+                    ..Row::default()
+                });
+                continue;
+            }
+            let Some(row) = list.last_mut() else { continue };
+            match id.as_str() {
+                "m_label_option_name" if row.label.is_empty() => {
+                    row.label = node.CachedName()?.to_string()
+                }
+                "m_toggle_button" if row.toggle.is_none() => {
+                    row.enabled = node.CachedIsEnabled()?.as_bool();
+                    row.toggle = node.GetCachedPatternAs(UIA_TogglePatternId).ok();
+                }
+                "m_input" if node.CachedControlType()? == UIA_CustomControlTypeId => {
+                    row.adjustable = true
+                }
+                "m_textbox"
+                    if row.number.is_none()
+                        && node.CachedControlType()? == UIA_EditControlTypeId =>
+                {
+                    row.number = node
+                        .GetCachedPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .ok()
+                        .filter(|pattern| {
+                            pattern
+                                .CachedIsReadOnly()
+                                .is_ok_and(|readonly| !readonly.as_bool())
+                        });
+                }
+                _ => {}
+            }
+        }
+        list.retain(|row| !row.label.is_empty() && row.toggle.is_some());
+        Ok(list)
+    }
+}
+
+pub(super) fn read(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Control>> {
+    let _apartment = Apartment::enter()?;
+    rows(hwnd, pid).map(|rows| {
+        rows.into_iter()
+            .map(|row| {
+                let checked = if row.number.is_none() || row.adjustable {
+                    row.toggle
+                        .as_ref()
+                        .and_then(|toggle| unsafe { toggle.CachedToggleState().ok() })
+                        .filter(|state| *state != ToggleState_Indeterminate)
+                        .map(|state| state == ToggleState_On)
+                } else {
+                    None
+                };
+                Control {
+                    key: row.key,
+                    label: row.label,
+                    enabled: row.enabled,
+                    checked,
+                    value: row
+                        .number
+                        .and_then(|number| unsafe { number.CachedValue().ok() })
+                        .map(|value| value.to_string()),
+                }
+            })
+            .collect()
+    })
+}
+
+pub(super) fn apply(
+    hwnd: *mut std::ffi::c_void,
+    pid: u32,
+    key: &str,
+    label: &str,
+    checked: Option<bool>,
+    value: Option<&str>,
+) -> std::result::Result<(), String> {
+    let value = if let Some(value) = value {
+        let value = value.trim();
+        if value.len() > 24
+            || !value.parse::<f64>().is_ok_and(f64::is_finite)
+            || !value
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
+        {
+            return Err("请输入有效数值。".into());
+        }
+        Some(value)
+    } else {
+        None
+    };
+    let _apartment = Apartment::enter().map_err(|_| "无法连接修改器控件。")?;
+    let list = rows(hwnd, pid).map_err(|_| "暂时无法读取修改器控件。")?;
+    let mut matches = list
+        .into_iter()
+        .filter(|row| row.key == key && row.label == label);
+    let row = matches.next().ok_or("找不到对应的修改器功能。")?;
+    if matches.next().is_some() || !row.enabled {
+        return Err("该功能当前无法操作。".into());
+    }
+    let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
+    unsafe {
+        if let Some(value) = value {
+            let number = row.number.as_ref().ok_or("该功能没有可编辑的数值。")?;
+            number
+                .SetValue(&BSTR::from(value))
+                .map_err(|_| "原修改器无法写入该数值。")?;
+            let actual = number
+                .CurrentValue()
+                .map_err(|_| "无法确认修改器写入的数值。")?;
+            if actual.to_string().parse::<f64>().ok() != value.parse::<f64>().ok() {
+                return Err("原修改器拒绝了该数值。".into());
+            }
+            if !row.adjustable {
+                return toggle
+                    .Toggle()
+                    .map_err(|_| "原修改器未能应用该数值。".into());
+            }
+        }
+        if let Some(checked) = checked {
+            if row.number.is_some() && !row.adjustable {
+                return Err("请输入要应用的数值。".into());
+            }
+            let state = toggle
+                .CurrentToggleState()
+                .map_err(|_| "无法读取开关状态。")?;
+            if (state == ToggleState_On) != checked {
+                toggle.Toggle().map_err(|_| "原修改器未能操作该开关。")?;
+            }
+        } else if value.is_none() {
+            return Err("缺少要应用的状态或数值。".into());
+        }
+    }
+    Ok(())
+}

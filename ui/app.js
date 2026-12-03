@@ -83,7 +83,7 @@ function el(tag, className, text) {
 
 const icons = {
   play: '<polygon points="6 4 20 12 6 20 6 4"/>',
-  stop: '<rect x="6" y="6" width="12" height="12" rx="1"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   up: '<line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/>',
   folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
@@ -1446,11 +1446,21 @@ async function refreshTrainerPanel(current) {
   if (selection !== current || current.panelRequest !== request || panel === undefined) return;
   const previous = current.panel?.session;
   const next = panel?.session;
+  const sameSession = previous && next && previous.rootId === next.rootId && previous.key === next.key;
+  const nativeControls = current.tab === "panel" && next?.ready
+    ? await invoke("trainer_panel_controls", { id: current.trainer.id }).catch(() => sameSession ? (current.nativeControls || []) : [])
+    : [];
+  if (selection !== current || current.panelRequest !== request) return;
+  const controlsChanged = JSON.stringify(current.nativeControls || []) !== JSON.stringify(nativeControls);
+  current.nativeControls = nativeControls;
   if (current.panel && panel && previous?.ready === next?.ready &&
-      previous?.background === next?.background && previous?.rootId === next?.rootId && previous?.key === next?.key) return;
-  if (panel === current.panel) return;
+      previous?.background === next?.background && previous?.rootId === next?.rootId && previous?.key === next?.key && !controlsChanged) return;
+  if (panel === current.panel && !controlsChanged) return;
   current.panel = panel;
-  if (!next || previous?.key !== next.key || previous?.rootId !== next.rootId) current.panelFeedback = "";
+  if (!sameSession) {
+    current.panelFeedback = "";
+    current.panelDrafts?.clear();
+  }
   renderDetails();
 }
 
@@ -1493,7 +1503,7 @@ function detailActions(current, file) {
     action(session.background ? "显示原窗口" : "转入后台",
       () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }),
       "secondary", null, !session.ready),
-    action("关闭修改器", () => stopFile(trainer, session), "ghost", "stop")
+    action("停止", () => stopFile(trainer, session), "danger", "stop")
   ];
   const transfer = transfers.get(trainer.id);
   if (!file || isRunning(file) || oldVersion(trainer.id, file) ||
@@ -1517,7 +1527,8 @@ function trainerPanelTab(current, file) {
   const { trainer, panel } = current;
   const { session, hostElevated } = panel;
   const executable = file && /\.exe$/i.test(file.name) ? file : null;
-  const shortcuts = session?.shortcuts || [];
+  const nativeControls = current.nativeControls || [];
+  const shortcuts = nativeControls.length ? nativeControls : (session?.shortcuts || []);
   let emptyMessage;
   if (!session) {
     emptyMessage = executable && isRunning(executable) ? "请先关闭原窗口，再点「启动」。"
@@ -1537,8 +1548,11 @@ function trainerPanelTab(current, file) {
   }
 
   const feedback = h("p", { class: "trainer-panel-feedback muted", role: "status" }, current.panelFeedback);
-  const rows = shortcuts.map(({ label, key }) => {
+  const rows = shortcuts.map(({ label, key, checked, enabled, value }) => {
     const name = translatedOptions.get(label) || label;
+    if (enabled !== undefined) {
+      return trainerNativeControl(current, { name, key, label, checked, enabled, value }, feedback);
+    }
     const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
     const action = isToggle ? "切换" : "执行";
     const control = button(isToggle ? h("span", { class: "trainer-switch-track", "aria-hidden": "true" }) : action, async () => {
@@ -1560,12 +1574,61 @@ function trainerPanelTab(current, file) {
     if (isToggle) control.classList.add("trainer-switch");
     return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), h("kbd", "kbd", key), control);
   });
-  const guidance = session.background
-    ? "可按原快捷键或点击卡片右侧。实时开关状态和数值可在原窗口查看。"
-    : "点击「转入后台」后可使用面板内的按钮。";
   return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
-    h("p", "trainer-panel-guidance muted", guidance), feedback,
+    session.background || nativeControls.length ? null : h("p", "trainer-panel-guidance muted", "点击「转入后台」后可使用面板内的按钮。"), feedback,
     h("ul", "trainer-shortcuts", rows));
+}
+
+function trainerNativeControl(current, { name, key, label, checked, enabled, value }, feedback) {
+  const field = JSON.stringify([key, label]);
+  const drafts = current.panelDrafts ??= new Map();
+  const controls = h("div", "trainer-native-actions");
+  const send = async (changes) => {
+    if (current.panelControlPending) return;
+    current.panelControlPending = true;
+    for (const node of controls.querySelectorAll("button")) node.disabled = true;
+    try {
+      await invoke("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
+      if (changes.value !== undefined) drafts.delete(field);
+      current.panelFeedback = changes.value !== undefined ? "已应用 " + name + "。" : "";
+    } catch (error) {
+      current.panelFeedback = String(error);
+    } finally {
+      current.panelControlPending = false;
+      feedback.textContent = current.panelFeedback;
+      for (const node of controls.querySelectorAll("button")) node.disabled = !enabled;
+      if (selection === current) await refreshTrainerPanel(current);
+    }
+  };
+  if (value !== null) {
+    const input = h("input", {
+      class: "trainer-number", type: "text", inputmode: "decimal", maxlength: 24,
+      "aria-label": name + "的数值", "data-shortcut": field,
+    });
+    input.value = drafts.get(field) ?? value;
+    input.disabled = !enabled;
+    input.oninput = () => drafts.set(field, input.value);
+    const form = h("form", "trainer-value-editor", input);
+    const apply = h("button", { class: "btn btn-secondary btn-sm", type: "submit", disabled: !enabled, "aria-label": "应用 " + name }, "应用");
+    form.append(apply);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      void send({ value: input.value });
+    };
+    controls.append(form);
+  }
+  if (checked !== null) {
+    const toggle = button(h("span", { class: "trainer-switch-track", "aria-hidden": "true" }), () => send({ checked: !checked }));
+    toggle.classList.add("trainer-switch");
+    toggle.setAttribute("role", "switch");
+    toggle.setAttribute("aria-checked", String(checked));
+    toggle.setAttribute("aria-label", name);
+    toggle.dataset.shortcut = field;
+    toggle.disabled = !enabled;
+    controls.append(toggle);
+  }
+  return h("li", "trainer-shortcut trainer-shortcut-native",
+    h("span", "trainer-shortcut-name", name), h("kbd", { class: "kbd", hidden: !key }, key), controls);
 }
 
 function detailVersionHeading(name, date, size, isLatest) {
@@ -1723,15 +1786,18 @@ function renderDetails() {
   drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
   const focusedFavorite = drawer.contains(document.activeElement) && document.activeElement.classList.contains("drawer-favorite");
   const focusedTab = drawer.contains(document.activeElement) && document.activeElement.dataset.detailTab;
-  const focusedShortcut = activeTab && drawer.contains(document.activeElement)
-    ? document.activeElement.dataset.shortcut : null;
+  const panelFocus = activeTab && drawer.contains(document.activeElement) ? document.activeElement : null;
+  const focusedShortcut = panelFocus?.dataset.shortcut;
+  const caret = panelFocus instanceof HTMLInputElement ? [panelFocus.selectionStart, panelFocus.selectionEnd] : null;
   drawer.replaceChildren(hero, title, tabs, body);
   if (focusedFavorite) {
     favorite.focus({ preventScroll: true });
   } else if (focusedTab) {
     tabs.querySelector(`[data-detail-tab="${tab}"]`)?.focus({ preventScroll: true });
   } else if (focusedShortcut) {
-    [...body.querySelectorAll("button[data-shortcut]")].find((node) => node.dataset.shortcut === focusedShortcut)?.focus({ preventScroll: true });
+    const node = [...body.querySelectorAll("[data-shortcut]")].find((node) => node.dataset.shortcut === focusedShortcut && node.tagName === panelFocus.tagName);
+    node?.focus({ preventScroll: true });
+    if (node instanceof HTMLInputElement && caret) node.setSelectionRange(...caret);
   }
   body.scrollTop = scroll;
 }
@@ -2044,6 +2110,13 @@ void (async () => {
 setInterval(pollRunning, 6000);
 void checkForAppUpdate();
 setInterval(checkForAppUpdate, 60 * 60 * 1000);
-setInterval(() => {
-  if (selection?.panel && !document.hidden) void refreshTrainerPanel(selection);
+setInterval(async () => {
+  const current = selection;
+  if (!current?.panel || document.hidden || current.panelPolling) return;
+  current.panelPolling = true;
+  try {
+    await refreshTrainerPanel(current);
+  } finally {
+    current.panelPolling = false;
+  }
 }, 1000);

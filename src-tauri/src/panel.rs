@@ -1,5 +1,9 @@
 use serde::Serialize;
 
+#[cfg(windows)]
+#[path = "panel_controls.rs"]
+mod controls;
+
 pub const TRAINER_ID: u64 = 20607;
 // The catalog key identifies the FLiNG attachment dated 2026-11-26.
 pub const VERSION_KEY: &str = "4dcbc121de38ad19e58b6b42b96f0bedfe21c82f99923675fb859a97571f71e0";
@@ -245,6 +249,16 @@ pub struct Session {
     ready: bool,
     background: bool,
     shortcuts: Vec<Shortcut>,
+}
+
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Control {
+    key: String,
+    label: String,
+    enabled: bool,
+    checked: Option<bool>,
+    value: Option<String>,
 }
 
 #[cfg(windows)]
@@ -514,6 +528,38 @@ mod windows {
                 return Err("Windows 无法显示原窗口。".into());
             }
             Ok(())
+        }
+
+        pub fn controls(&self, id: u64) -> Result<Vec<Control>, String> {
+            let active = self.active()?;
+            let Some(process) = active.as_ref().filter(|process| process.id == id) else {
+                return Ok(Vec::new());
+            };
+            let hwnd = process.windows().main;
+            if hwnd.is_null() {
+                return Ok(Vec::new());
+            }
+            controls::read(hwnd, process.pid).map_err(|_| "暂时无法读取修改器控件。".into())
+        }
+
+        pub fn apply_control(
+            &self,
+            id: u64,
+            key: &str,
+            label: &str,
+            checked: Option<bool>,
+            value: Option<&str>,
+        ) -> Result<(), String> {
+            let active = self.active()?;
+            let process = active
+                .as_ref()
+                .filter(|process| process.id == id)
+                .ok_or("修改器已退出。")?;
+            let hwnd = process.windows().main;
+            if hwnd.is_null() {
+                return Err("还未找到修改器窗口。".into());
+            }
+            controls::apply(hwnd, process.pid, key, label, checked, value)
         }
 
         pub fn restore_on_exit(&self) {

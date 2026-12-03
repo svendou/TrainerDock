@@ -569,6 +569,29 @@ async fn trigger_trainer_panel_shortcut(
     blocking(move || window.state::<panel::Panel>().trigger(&window, id, &key)).await
 }
 
+#[cfg(windows)]
+#[tauri::command]
+async fn trainer_panel_controls(id: u64, app: AppHandle) -> Result<Vec<panel::Control>, String> {
+    blocking(move || app.state::<panel::Panel>().controls(id)).await
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn apply_trainer_panel_control(
+    id: u64,
+    key: String,
+    label: String,
+    checked: Option<bool>,
+    value: Option<String>,
+    app: AppHandle,
+) -> Result<(), String> {
+    blocking(move || {
+        app.state::<panel::Panel>()
+            .apply_control(id, &key, &label, checked, value.as_deref())
+    })
+    .await
+}
+
 /// Lowercase image names of all running processes; the UI matches them with
 /// downloaded trainer file names to show which trainers are running.
 #[tauri::command]
@@ -703,6 +726,10 @@ fn main() {
             trainer_panel,
             set_trainer_panel_background,
             trigger_trainer_panel_shortcut,
+            #[cfg(windows)]
+            trainer_panel_controls,
+            #[cfg(windows)]
+            apply_trainer_panel_control,
             search,
             scan_games,
             launch_trainer,

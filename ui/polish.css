@@ -870,16 +870,29 @@ table.data-table tr { transition: background .12s; }
 .trainer-shortcut-name { overflow-wrap: anywhere; font-size: 14px; font-weight: 600; line-height: 1.45; }
 .trainer-shortcut .kbd { white-space: nowrap; color: var(--text-secondary); font-size: 12px; line-height: 1.35; padding: 3px 6px; }
 .trainer-shortcut .btn { min-height: 32px; padding-inline: 4px; }
+.trainer-shortcut-native { grid-template-columns: minmax(0, 1fr) auto minmax(48px, auto); }
+.trainer-native-actions, .trainer-value-editor { display: flex; align-items: center; gap: 6px; }
+.trainer-native-actions { justify-content: flex-end; }
+.trainer-number {
+  width: clamp(58px, 9cqi, 88px); min-height: 32px; border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--bg-input); color: var(--text-primary); padding: 0 6px; text-align: end;
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.trainer-native-actions .trainer-switch { width: 38px; }
 .trainer-shortcut .trainer-switch { border-color: transparent; background: transparent; }
 .trainer-switch-track {
   display: grid; place-items: center; width: 32px; height: 18px; border: 1px solid var(--text-muted);
   border-radius: 999px; background: var(--bg-input); pointer-events: none;
 }
 .trainer-switch-track::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--text-secondary); }
+.trainer-switch[role="switch"] .trainer-switch-track { justify-items: start; padding-inline: 3px; }
+.trainer-switch[aria-checked="true"] .trainer-switch-track { justify-items: end; background: var(--green-soft); border-color: var(--green); }
+.trainer-switch[aria-checked="true"] .trainer-switch-track::after { background: var(--green); }
 .trainer-switch:not(:disabled):hover .trainer-switch-track { border-color: var(--text-secondary); }
 .trainer-switch:not(:disabled):active .trainer-switch-track::after { transform: scale(.8); }
 .trainer-panel-feedback { min-height: 1.4em; margin: 0 0 8px; font-size: 12px; }
-@container (max-width: 510px) {
+.trainer-panel-feedback:empty { min-height: 0; margin: 0; }
+@container (max-width: 700px) {
   .trainer-shortcuts { grid-template-columns: minmax(0, 1fr); }
 }
 
