@@ -79,7 +79,22 @@ pub fn set_caption_color(window: &tauri::WebviewWindow, rgb: Option<u32>) {
 
 #[cfg(windows)]
 mod imp {
-    use std::{os::windows::process::CommandExt, path::Path, process::Command};
+    use std::{
+        os::windows::{
+            ffi::OsStringExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+            process::CommandExt,
+        },
+        path::Path,
+        process::Command,
+    };
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
 
     use super::*;
 
@@ -178,20 +193,39 @@ mod imp {
         }
     }
 
+    pub fn restart_self_elevated() -> Result<(), String> {
+        if is_elevated() {
+            return Ok(());
+        }
+        let exe = std::env::current_exe().map_err(|_| "无法取得 TrainerDock 的安装路径。")?;
+        launch_elevated(&exe)
+    }
+
     pub fn running_images() -> Vec<String> {
-        let Ok(output) = Command::new("tasklist.exe")
-            .args(["/FO", "CSV", "/NH"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        else {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
             return Vec::new();
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
         };
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut images: Vec<String> = text
-            .lines()
-            .filter_map(|line| line.strip_prefix('"')?.split('"').next())
-            .map(str::to_lowercase)
-            .collect();
+        let mut images = Vec::new();
+        let mut available = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+        while available != 0 {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&letter| letter == 0)
+                .unwrap_or(entry.szExeFile.len());
+            images.push(
+                std::ffi::OsString::from_wide(&entry.szExeFile[..end])
+                    .to_string_lossy()
+                    .to_lowercase(),
+            );
+            available = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+        }
         images.sort();
         images.dedup();
         images
@@ -258,6 +292,10 @@ mod imp {
     }
 
     pub fn launch_elevated(_: &Path) -> Result<(), String> {
+        Err("管理员启动仅适用于 Windows。".into())
+    }
+
+    pub fn restart_self_elevated() -> Result<(), String> {
         Err("管理员启动仅适用于 Windows。".into())
     }
 

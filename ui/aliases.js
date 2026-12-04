@@ -1,62 +1,88 @@
 const aliases = [
-  [
-    "Black Myth: Wukong",
-    "黑神话：悟空",
-    "bmw hsh wk 悟空 天命人"
-  ],
-  [
-    "ELDEN RING",
-    "艾尔登法环 (老头环)",
-    "er laotouhuan 法环 黄金树幽影"
-  ],
-  [
-    "Cyberpunk 2077",
-    "赛博朋克 2077",
-    "cp2077 2077 往日之影"
-  ],
-  [
-    "Monster Hunter Wilds",
-    "怪物猎人：荒野",
-    "mhwilds 怪猎 荒野"
-  ],
-  [
-    "Sekiro: Shadows Die Twice",
-    "只狼：影逝二度",
-    "只狼 苇名 宫崎英高"
-  ],
-  [
-    "Red Dead Redemption 2",
-    "荒野大镖客：救赎 2",
-    "rdr2 大表哥2 亚瑟"
-  ],
-  [
-    "Grand Theft Auto V",
-    "侠盗猎车手 V (GTA 5)",
-    "gta5 洛圣都"
-  ],
-  [
-    "Hogwarts Legacy",
-    "霍格沃茨之遗",
-    "hl 哈利波特 魔法"
-  ],
-  [
-    "Resident Evil 4",
-    "生化危机 4：重制版",
-    "re4 bio4 里昂"
-  ],
-  [
-    "Palworld",
-    "幻兽帕鲁",
-    "pal 帕鲁 抓帕鲁"
-  ],
-  [
-    "Hollow Knight",
-    "空洞骑士",
-    "hk 空洞 丝之歌"
-  ],
-  [
-    "ARMORED CORE VI FIRES OF RUBICON",
-    "装甲核心 6：境界天火",
-    "ac6 机甲 装甲核心"
-  ]
+  ["Black Myth: Wukong", "黑神话：悟空", "bmw hsh wk 悟空 天命人 黑猴"],
+  ["ELDEN RING", "艾尔登法环 (老头环)", "er laotouhuan 法环 老头环 黄金树幽影"],
+  ["ELDEN RING NIGHTREIGN", "艾尔登法环：黑夜君临", "ern 黑夜君临 夜环"],
+  ["Cyberpunk 2077", "赛博朋克 2077", "cp2077 2077 往日之影 夜之城"],
+  ["Monster Hunter Wilds", "怪物猎人：荒野", "mhwilds 怪猎 怪猎荒野 荒野"],
+  ["Monster Hunter: World", "怪物猎人：世界", "mhw mhwib 怪猎世界 冰原"],
+  ["MONSTER HUNTER RISE", "怪物猎人：崛起", "mhr mhrsb 怪猎崛起 曙光"],
+  ["Baldur's Gate 3", "博德之门 3", "bg3 bode 博德3 拉瑞安"],
+  ["Sekiro: Shadows Die Twice", "只狼：影逝二度", "sekiro 只狼 苇名 宫崎英高"],
+  ["Red Dead Redemption 2", "荒野大镖客：救赎 2", "rdr2 大表哥2 亚瑟"],
+  ["Red Dead Redemption", "荒野大镖客：救赎", "rdr1 大表哥1"],
+  ["Grand Theft Auto V", "侠盗猎车手 V (GTA 5)", "gta5 gtav 洛圣都 给她爱5"],
+  ["Hogwarts Legacy", "霍格沃茨之遗", "hl 哈利波特 霍格沃茨 魔法"],
+  ["Resident Evil 4", "生化危机 4：重制版", "re4 bio4 生化4 里昂"],
+  ["Resident Evil 2", "生化危机 2：重制版", "re2 bio2 生化2"],
+  ["Resident Evil 3", "生化危机 3：重制版", "re3 bio3 生化3 吉尔"],
+  ["Resident Evil Village", "生化危机 8：村庄", "re8 bio8 生化8 村庄 夫人"],
+  ["RESIDENT EVIL 7 biohazard", "生化危机 7", "re7 bio7 生化7"],
+  ["Palworld", "幻兽帕鲁", "pal 帕鲁 抓帕鲁"],
+  ["Hollow Knight", "空洞骑士", "hk 空洞 丝之歌"],
+  ["Hollow Knight: Silksong", "空洞骑士：丝之歌", "silksong 丝之歌 大黄蜂"],
+  ["ARMORED CORE VI FIRES OF RUBICON", "装甲核心 6：境界天火", "ac6 机甲 装甲核心 装甲核心6"],
+  ["DARK SOULS III", "黑暗之魂 3", "ds3 黑魂3 魂3"],
+  ["DARK SOULS: REMASTERED", "黑暗之魂：重制版", "ds1 dsr 黑魂1 魂1"],
+  ["DARK SOULS II: Scholar of the First Sin", "黑暗之魂 2：原罪学者", "ds2 黑魂2 魂2"],
+  ["Lies of P", "匹诺曹的谎言", "lop 匹诺曹 谎言"],
+  ["Nioh 2 – The Complete Edition", "仁王 2", "nioh2 仁王2"],
+  ["Nioh: Complete Edition", "仁王", "nioh1 仁王1"],
+  ["Wo Long: Fallen Dynasty", "卧龙：苍天陨落", "wolong 卧龙"],
+  ["Rise of the Ronin", "浪人崛起", "ronin 浪人"],
+  ["Ghost of Tsushima DIRECTOR'S CUT", "对马岛之魂", "got 对马岛 境井仁"],
+  ["God of War", "战神 4", "gow gow4 战神 奎托斯 奎爷"],
+  ["God of War Ragnarök", "战神：诸神黄昏", "gow5 gowr 战神5 诸神黄昏"],
+  ["Horizon Zero Dawn Remastered", "地平线：零之曙光", "hzd 地平线1 埃洛伊"],
+  ["Horizon Forbidden West Complete Edition", "地平线：西之绝境", "hfw 地平线2 西之绝境"],
+  ["Marvel's Spider-Man Remastered", "漫威蜘蛛侠：重制版", "spiderman 蜘蛛侠"],
+  ["Marvel's Spider-Man 2", "漫威蜘蛛侠 2", "spiderman2 蜘蛛侠2"],
+  ["The Witcher 3: Wild Hunt", "巫师 3：狂猎", "tw3 witcher3 巫师3 杰洛特 白狼 昆特牌"],
+  ["The Elder Scrolls V: Skyrim Special Edition", "上古卷轴 5：天际", "tes5 skyrim 老滚5 天际"],
+  ["The Elder Scrolls IV: Oblivion Remastered", "上古卷轴 4：湮灭重制版", "tes4 oblivion 老滚4 湮灭"],
+  ["Fallout 4", "辐射 4", "fo4 辐射4 捡垃圾"],
+  ["Starfield", "星空", "starfield b社星空"],
+  ["Clair Obscur: Expedition 33", "光与影：33 号远征队", "e33 33号远征队 远征队"],
+  ["Kingdom Come: Deliverance II", "天国：拯救 2", "kcd2 天国拯救2 亨利"],
+  ["Kingdom Come: Deliverance", "天国：拯救", "kcd1 天国拯救1"],
+  ["Stellar Blade", "剑星", "stellarblade 星刃 剑星 伊芙"],
+  ["The First Berserker: Khazan", "第一狂战士：卡赞", "khazan 卡赞"],
+  ["Split Fiction", "双影奇境", "splitfiction 双影"],
+  ["It Takes Two", "双人成行", "itt 双人"],
+  ["Metaphor: ReFantazio", "暗喻幻想：ReFantazio", "metaphor 暗喻幻想"],
+  ["Persona 5 Royal", "女神异闻录 5 皇家版", "p5r 女神5"],
+  ["Persona 3 Reload", "女神异闻录 3 Reload", "p3r 女神3"],
+  ["FINAL FANTASY VII REBIRTH", "最终幻想 7：重生", "ff7r2 ff7rebirth 最终幻想7重生 蒂法"],
+  ["FINAL FANTASY VII REMAKE INTERGRADE", "最终幻想 7：重制版", "ff7r 最终幻想7重制版 克劳德"],
+  ["FINAL FANTASY XVI", "最终幻想 16", "ff16 最终幻想16"],
+  ["Devil May Cry 5", "鬼泣 5", "dmc5 鬼泣5 但丁 维吉尔"],
+  ["NieR:Automata", "尼尔：机械纪元", "nier 尼尔 2b"],
+  ["Death Stranding Director's Cut", "死亡搁浅", "死亡搁浅 送快递 山姆"],
+  ["Silent Hill 2", "寂静岭 2：重制版", "sh2 寂静岭2"],
+  ["Alan Wake 2", "心灵杀手 2", "aw2 心灵杀手2"],
+  ["Dead Space", "死亡空间：重制版", "deadspace 死亡空间"],
+  ["Dying Light 2 Stay Human", "消逝的光芒 2", "dl2 消光2"],
+  ["Dying Light", "消逝的光芒", "dl1 消光1"],
+  ["Stardew Valley", "星露谷物语", "sv sdv 星露谷 种田"],
+  ["Terraria", "泰拉瑞亚", "tr 泰拉"],
+  ["Hades II", "哈迪斯 2", "hades2 黑帝斯2"],
+  ["Hades", "哈迪斯", "hades1 黑帝斯"],
+  ["Dead Cells", "死亡细胞", "dc 重生细胞"],
+  ["Dyson Sphere Program", "戴森球计划", "dsp 戴森球"],
+  ["Satisfactory", "幸福工厂", "satisfactory 满意工厂"],
+  ["Factorio", "异星工厂", "factorio 太空时代"],
+  ["RimWorld", "环世界", "rimworld 边缘世界"],
+  ["Sid Meier's Civilization VI", "文明 6", "civ6 文明6"],
+  ["Sid Meier's Civilization VII", "文明 7", "civ7 文明7"],
+  ["Mount & Blade II: Bannerlord", "骑马与砍杀 2：霸主", "mb2 骑砍2 霸主"],
+  ["Total War: THREE KINGDOMS", "全面战争：三国", "tw3k 全战三国"],
+  ["Total War: WARHAMMER III", "全面战争：战锤 3", "tww3 全战战锤3 战锤3"],
+  ["Hearts of Iron IV", "钢铁雄心 4", "hoi4 钢4 钢丝"],
+  ["Crusader Kings III", "十字军之王 3", "ck3 王国风云3"],
+  ["Europa Universalis IV", "欧陆风云 4", "eu4 欧4"],
+  ["Dragon's Dogma 2", "龙之信条 2", "dd2 龙信2"],
+  ["Forza Horizon 5", "极限竞速：地平线 5", "fh5 地平线5"],
+  ["Sons Of The Forest", "森林之子", "sotf 森林2"],
+  ["Balatro", "小丑牌", "balatro 巴拉特罗"],
+  ["Slay the Spire", "杀戮尖塔", "sts 爬塔"],
+  ["Left 4 Dead 2", "求生之路 2", "l4d2 求生2"]
 ];

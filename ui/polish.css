@@ -919,3 +919,27 @@ table.data-table tr { transition: background .12s; }
 .defender-command > summary { color: var(--text-secondary); cursor: pointer; }
 .defender-command > .cmd-line { margin-top: 8px; }
 .stats-grid.security-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+
+.detail-options-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.detail-options-toolbar .text-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+}
+.trainer-panel-empty-box {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 20px;
+}
+.trainer-panel-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}

@@ -115,6 +115,23 @@ pub fn client(settings: &Settings) -> Result<Client, String> {
     builder.build().map_err(catalog::network_error)
 }
 
+pub fn translation_client(settings: &Settings) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .user_agent(concat!("TrainerDock/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(8))
+        .redirect(Policy::none());
+    builder = match settings.proxy_mode {
+        ProxyMode::System => builder,
+        ProxyMode::Direct => builder.no_proxy(),
+        ProxyMode::Custom => {
+            let url = validate_proxy(&settings.proxy_address)?;
+            builder.proxy(Proxy::all(url).map_err(|_| "无法使用此代理地址。")?)
+        }
+    };
+    builder.build().map_err(catalog::network_error)
+}
+
 fn validate_proxy(address: &str) -> Result<Url, String> {
     Url::parse(address.trim())
         .ok()

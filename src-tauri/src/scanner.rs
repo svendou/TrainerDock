@@ -125,6 +125,40 @@ pub fn scan() -> Vec<Game> {
             }
         }
     }
+    for letter in b'C'..=b'Z' {
+        let drive = PathBuf::from(format!("{}:\\", letter as char));
+        if !drive.is_dir() {
+            continue;
+        }
+        let mut xbox_roots = vec![drive.join("XboxGames")];
+        if let Ok(bytes) = fs::read(drive.join(".GamingRoot")) {
+            if let Some(rel) = parse_gaming_root(&bytes) {
+                xbox_roots.push(drive.join(rel));
+            }
+        }
+        xbox_roots.sort();
+        xbox_roots.dedup();
+        for root in xbox_roots {
+            let Ok(entries) = fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let folder = entry.path();
+                if !folder.is_dir() {
+                    continue;
+                }
+                for base in [folder.join("Content"), folder] {
+                    let Ok(xml) = fs::read_to_string(base.join("MicrosoftGame.config")) else {
+                        continue;
+                    };
+                    if let Some((title, version)) = parse_xbox_config(&xml) {
+                        games.push(Game::new(title, "Xbox", version));
+                        break;
+                    }
+                }
+            }
+        }
+    }
     games.sort_by(|a, b| {
         a.title
             .cmp(&b.title)
@@ -145,6 +179,46 @@ fn vdf_value(line: &str, key: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+#[cfg(any(windows, test))]
+fn xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{attr}=\"");
+    let rest = tag.split_once(&needle)?.1;
+    let value = rest.split('"').next()?.trim();
+    (!value.is_empty()).then_some(value)
+}
+
+#[cfg(any(windows, test))]
+fn parse_xbox_config(xml: &str) -> Option<(String, String)> {
+    let mut title = None;
+    let mut version = String::new();
+    for chunk in xml.split('<') {
+        let tag = chunk.split('>').next().unwrap_or_default();
+        if tag.starts_with("ShellVisuals") && title.is_none() {
+            title = xml_attr(tag, "DefaultDisplayName").map(str::to_owned);
+        } else if tag.starts_with("Identity ") && version.is_empty() {
+            if let Some(ver) = xml_attr(tag, "Version") {
+                version = ver.to_owned();
+            }
+        }
+    }
+    Some((title?, version))
+}
+
+#[cfg(any(windows, test))]
+fn parse_gaming_root(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 8 || &bytes[..4] != b"RGBX" {
+        return None;
+    }
+    let units: Vec<u16> = bytes[8..]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    let path = String::from_utf16(&units).ok()?;
+    let trimmed = path.trim_matches(['\\', '/', ' ']);
+    (!trimmed.is_empty() && !trimmed.contains("..")).then(|| trimmed.to_owned())
+}
+
 #[cfg(not(windows))]
 pub fn scan() -> Vec<Game> {
     Vec::new()
@@ -161,5 +235,22 @@ mod tests {
             Some(r"D:\SteamLibrary")
         );
         assert_eq!(vdf_value(r#""name_extra" "Demo""#, "name"), None);
+    }
+
+    #[test]
+    fn parses_xbox_game_config_and_gaming_root() {
+        let xml = r#"<Game configVersion="1">
+            <Identity Name="Studio.Demo" Version="1.2.3.0" />
+            <ShellVisuals DefaultDisplayName="Demo Adventure" />
+        </Game>"#;
+        assert_eq!(
+            parse_xbox_config(xml),
+            Some(("Demo Adventure".into(), "1.2.3.0".into()))
+        );
+        let mut root = b"RGBX\x01\x00\x00\x00".to_vec();
+        for ch in "XboxGames\0".encode_utf16() {
+            root.extend_from_slice(&ch.to_le_bytes());
+        }
+        assert_eq!(parse_gaming_root(&root).as_deref(), Some("XboxGames"));
     }
 }

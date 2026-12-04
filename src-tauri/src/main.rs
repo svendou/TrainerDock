@@ -37,20 +37,18 @@ use settings::{Options, Preferences, ProxyMode, Settings, Store};
 struct Transfers(Mutex<HashMap<u64, Arc<AtomicBool>>>);
 
 #[derive(Default)]
-struct LatestVersions(Mutex<HashMap<u64, Version>>);
+struct CachedOptions(Mutex<HashMap<u64, Vec<catalog::TrainerOption>>>);
 
-impl LatestVersions {
-    fn remember(&self, id: u64, version: Option<&Version>) {
-        if let Ok(mut versions) = self.0.lock() {
-            if let Some(version) = version {
-                versions.insert(id, version.clone());
-            } else {
-                versions.remove(&id);
+impl CachedOptions {
+    fn remember(&self, id: u64, options: &[catalog::TrainerOption]) {
+        if !options.is_empty() {
+            if let Ok(mut map) = self.0.lock() {
+                map.insert(id, options.to_vec());
             }
         }
     }
 
-    fn get(&self, id: u64) -> Option<Version> {
+    fn get(&self, id: u64) -> Option<Vec<catalog::TrainerOption>> {
         self.0.lock().ok()?.get(&id).cloned()
     }
 }
@@ -83,7 +81,7 @@ async fn details(
     id: u64,
     include_history: Option<bool>,
     state: State<'_, Store>,
-    latest: State<'_, LatestVersions>,
+    cached_options: State<'_, CachedOptions>,
 ) -> Result<Details, String> {
     let (client, _) = state.snapshot()?;
     let trainer = catalog::load_trainer(&client, id).await?;
@@ -93,9 +91,9 @@ async fn details(
     } else {
         (catalog::versions(&client, &trainer).await?.0, Vec::new())
     };
+    cached_options.remember(id, &options);
     let mut versions = versions.into_iter();
     let latest_version = versions.next();
-    latest.remember(id, latest_version.as_ref());
     Ok(Details {
         trainer,
         latest_version,
@@ -441,7 +439,6 @@ async fn scan_games() -> Result<Vec<scanner::Game>, String> {
 #[serde(rename_all = "camelCase")]
 struct Launched {
     elevated: bool,
-    latest_required: Option<Version>,
 }
 
 #[tauri::command]
@@ -452,7 +449,7 @@ async fn launch_trainer(
     panel_mode: Option<bool>,
     app: AppHandle,
     state: State<'_, Store>,
-    latest: State<'_, LatestVersions>,
+    cached_options: State<'_, CachedOptions>,
 ) -> Result<Launched, String> {
     let file = local_file(&state, id, &key, &root_id).await?;
     if !has_ext(&file, "exe") {
@@ -460,44 +457,10 @@ async fn launch_trainer(
     }
     let config = state.settings()?;
     let panel_mode = panel_mode.unwrap_or(true);
-    let mut launched = Launched {
+    let launched = Launched {
         elevated: system::is_elevated() || config.options.run_as_admin,
-        latest_required: None,
     };
-    let (client, roots) = state.snapshot()?;
-    let fresh = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let trainer = catalog::load_trainer(&client, id).await?;
-        let (versions, options) = if panel_mode {
-            catalog::versions_and_options(&client, &trainer).await?
-        } else {
-            (catalog::versions(&client, &trainer).await?.0, Vec::new())
-        };
-        Ok::<_, String>((versions.into_iter().next(), options))
-    })
-    .await;
-    let mut panel_options = Vec::new();
-    if let Ok(Ok((version, options))) = fresh {
-        latest.remember(id, version.as_ref());
-        if version.is_some_and(|version| version.key == key) {
-            panel_options = options;
-        }
-    }
-    if let Some(mut version) = latest.get(id).filter(|version| version.key != key) {
-        version.downloaded = false;
-        for root in roots {
-            if download::find_file(&root.join(id.to_string()).join(&version.key))
-                .await
-                .is_some()
-            {
-                version.downloaded = true;
-                break;
-            }
-        }
-        launched.latest_required = Some(version);
-        return Ok(launched);
-    }
-    let profile = panel::profile(id)
-        .filter(|profile| profile.version_key == key && profile.matches_file(&file));
+    let profile = panel::profile(id);
     if panel_mode
         && (profile.is_some_and(|profile| profile.requires_admin) || config.options.run_as_admin)
         && !system::is_elevated()
@@ -505,8 +468,29 @@ async fn launch_trainer(
         return Err("请以管理员身份重新打开 TrainerDock，再从控制面板启动。".into());
     }
     if panel_mode {
+        let panel_options = match cached_options.get(id) {
+            Some(options) => options,
+            None => {
+                let (client, _) = state.snapshot()?;
+                let fetched = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                    let trainer = catalog::load_trainer(&client, id).await?;
+                    let (_, options) = catalog::versions_and_options(&client, &trainer).await?;
+                    Ok::<_, String>(options)
+                })
+                .await;
+                match fetched {
+                    Ok(Ok(options)) => {
+                        cached_options.remember(id, &options);
+                        options
+                    }
+                    _ => Vec::new(),
+                }
+            }
+        };
         let app = app.clone();
-        let shortcuts = panel::shortcuts(panel_options, profile);
+        let matched_profile =
+            profile.filter(|profile| profile.version_key == key && profile.matches_file(&file));
+        let shortcuts = panel::shortcuts(panel_options, matched_profile.or(profile));
         blocking(move || {
             app.state::<panel::Panel>()
                 .start(&file, root_id, id, key, shortcuts)
@@ -521,6 +505,13 @@ async fn launch_trainer(
             .map_err(|error| format!("无法启动修改器：{error}"))?;
     }
     Ok(launched)
+}
+
+#[tauri::command]
+async fn restart_elevated(app: AppHandle) -> Result<(), String> {
+    blocking(system::restart_self_elevated).await?;
+    app.exit(0);
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -710,7 +701,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Transfers::default())
-        .manage(LatestVersions::default())
+        .manage(CachedOptions::default())
         .manage(panel::Panel::default())
         .setup(|app| {
             let legacy_data_dir = app.path().app_local_data_dir()?;
@@ -743,6 +734,7 @@ fn main() {
             trainer_panel,
             set_trainer_panel_background,
             trigger_trainer_panel_shortcut,
+            restart_elevated,
             #[cfg(windows)]
             trainer_panel_controls,
             #[cfg(windows)]

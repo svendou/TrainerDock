@@ -80,7 +80,7 @@ pub struct Version {
     pub url: Url,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TrainerOption {
     pub key: String,
     pub label: String,
