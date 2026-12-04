@@ -545,7 +545,9 @@ async fn trainer_panel(id: u64, app: AppHandle) -> Result<Option<PanelInfo>, Str
             title: profile.map(|profile| profile.title),
             requires_admin: profile.is_some_and(|profile| profile.requires_admin),
             host_elevated: system::is_elevated(),
-            session: app.state::<panel::Panel>().session(id)?,
+            session: app
+                .state::<panel::Panel>()
+                .session(id, app.state::<Store>().inner())?,
         }))
     })
     .await
@@ -584,7 +586,7 @@ async fn apply_trainer_panel_control(
     checked: Option<bool>,
     value: Option<String>,
     app: AppHandle,
-) -> Result<(), String> {
+) -> Result<panel::ControlResult, String> {
     blocking(move || {
         app.state::<panel::Panel>()
             .apply_control(id, &key, &label, checked, value.as_deref())
@@ -654,6 +656,16 @@ fn open_home(app: AppHandle) -> Result<(), String> {
     app.opener()
         .open_url(catalog::SITE, None::<&str>)
         .map_err(|_| "无法打开 FLiNG 官网。".into())
+}
+
+#[tauri::command]
+fn open_feedback_page(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(
+            "https://github.com/svendou/TrainerDock/issues/new",
+            None::<&str>,
+        )
+        .map_err(|_| "无法打开 GitHub 反馈页面。".into())
 }
 
 #[tauri::command]
@@ -742,6 +754,7 @@ fn main() {
             stop_trainer,
             verify_local,
             open_home,
+            open_feedback_page,
             details,
             translation::translate_options,
             download_version,

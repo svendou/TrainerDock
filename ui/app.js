@@ -418,7 +418,38 @@ function openAbout() {
     body: h("p", "about-description", "FLiNG Trainer 的第三方客户端，仅限单机或离线游戏使用。修改器版权归原作者所有。"),
     footer: [
       button("FLiNG 官网", () => invoke("open_home"), "secondary", "folder"),
+      button("反馈问题", openDiagnostics, "secondary"),
       button("检查应用更新", () => checkForAppUpdate(true), "primary", "refresh")
+    ]
+  });
+}
+
+function openDiagnostics() {
+  const current = selection;
+  const session = current?.panel?.session;
+  const lines = ["TrainerDock " + (prefs?.version ? "v" + prefs.version : "版本未知")];
+  if (current) {
+    const trainer = current.trainer;
+    const file = detailFile(current);
+    lines.push("游戏：" + labelFor(trainer));
+    if (trainer.gameVersion) lines.push("支持的游戏版本：" + trainer.gameVersion);
+    if (file) lines.push("修改器：" + file.name);
+    lines.push("连接状态：" + (!session ? "修改器未启动" : !session.ready ? "正在等待修改器窗口" : gameConnectionLabel(session)));
+  }
+  const preview = h("textarea", {
+    class: "text-input diagnostic-preview", readonly: true, rows: lines.length + 1, "aria-label": "诊断信息预览"
+  });
+  preview.value = lines.join("\n");
+  const status = h("p", { class: "diagnostic-status muted", role: "status" });
+  openModal({
+    title: "反馈问题",
+    body: [preview, status],
+    footer: [
+      button("打开 GitHub 反馈页", () => invoke("open_feedback_page"), "secondary", "external"),
+      button("复制诊断信息", async () => {
+        await navigator.clipboard.writeText(preview.value);
+        status.textContent = "已复制诊断信息。";
+      }, "primary", "copy")
     ]
   });
 }
@@ -1469,12 +1500,12 @@ async function refreshTrainerPanel(current) {
   const controlsChanged = JSON.stringify(current.nativeControls || []) !== JSON.stringify(nativeControls);
   current.nativeControls = nativeControls;
   if (current.panel && panel && previous?.ready === next?.ready &&
-      previous?.gameConnected === next?.gameConnected && previous?.background === next?.background &&
+      previous?.gameConnection === next?.gameConnection && previous?.background === next?.background &&
       previous?.rootId === next?.rootId && previous?.key === next?.key && !controlsChanged) return;
   if (panel === current.panel && !controlsChanged) return;
   current.panel = panel;
-  if (!sameSession || next?.gameConnected === false) {
-    current.panelFeedback = "";
+  if (!sameSession || next?.gameConnection !== "connected") {
+    current.panelFeedback?.clear();
     current.panelDrafts?.clear();
   }
   renderDetails();
@@ -1539,13 +1570,19 @@ function detailActions(current, file) {
   ];
 }
 
+function gameConnectionLabel(session) {
+  if (session.gameConnection === "connected") return "已连接";
+  if (session.gameConnection === "waitingForTrainer") return "已检测到游戏，等待修改器连接";
+  return "等待游戏启动";
+}
+
 function trainerPanelTab(current, file) {
   const { trainer, panel } = current;
   const { session, hostElevated } = panel;
   const executable = file && /\.exe$/i.test(file.name) ? file : null;
   const nativeControls = current.nativeControls || [];
   const shortcuts = nativeControls.length ? nativeControls : (session?.shortcuts || []);
-  const waitingForGame = session?.ready && !session.gameConnected;
+  const waitingForGame = session?.ready && session.gameConnection !== "connected";
   let emptyMessage;
   if (!session) {
     emptyMessage = executable && isRunning(executable) ? "请先关闭原窗口，再点「启动」。"
@@ -1564,7 +1601,6 @@ function trainerPanelTab(current, file) {
       h("p", { class: "muted", role: "status" }, emptyMessage));
   }
 
-  const feedback = h("p", { class: "trainer-panel-feedback muted", role: "status" }, current.panelFeedback);
   const rows = shortcuts.map(({ label, key, checked, enabled, value }) => {
     const name = translatedOptions.get(label) || label;
     if (enabled !== undefined) {
@@ -1572,15 +1608,15 @@ function trainerPanelTab(current, file) {
     }
     const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
     const action = isToggle ? "切换" : "执行";
+    const feedback = panelRowFeedback(current, JSON.stringify([key, label]));
     const control = button(isToggle ? h("span", { class: "trainer-switch-track", "aria-hidden": "true" }) : action, async () => {
       control.disabled = true;
       try {
         await invoke("trigger_trainer_panel_shortcut", { id: trainer.id, key });
-        current.panelFeedback = "已发送 " + key + "。";
+        feedback.show("已发送 " + key + "。");
       } catch (error) {
-        current.panelFeedback = String(error);
+        feedback.show(String(error), true);
       } finally {
-        feedback.textContent = current.panelFeedback;
         control.disabled = !session.background;
       }
     }, "secondary");
@@ -1589,18 +1625,51 @@ function trainerPanelTab(current, file) {
     control.title = action + "「" + name + "」";
     control.setAttribute("aria-label", action + " " + name + "（" + key + "）");
     if (isToggle) control.classList.add("trainer-switch");
-    return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), h("kbd", "kbd", key), control);
+    return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), h("kbd", "kbd", key), control, feedback.node);
   });
   return h("section", { class: "trainer-panel" + (waitingForGame ? " trainer-panel-locked" : ""), "aria-label": "修改器控制面板" },
     waitingForGame || session.background || nativeControls.length ? null : h("p", "trainer-panel-guidance muted", "点击「转入后台」后可使用面板内的按钮。"),
-    waitingForGame ? null : feedback,
+    waitingForGame ? null : h("p", { class: "trainer-panel-connected", role: "status" }, gameConnectionLabel(session)),
     h("ul", { class: "trainer-shortcuts", inert: waitingForGame }, rows),
     waitingForGame ? h("div", "trainer-panel-wait",
-      h("p", { role: "status" }, "等待游戏启动")) : null);
+      h("div", "trainer-panel-wait-card",
+        h("p", { role: "status" }, gameConnectionLabel(session)),
+        button("查看原窗口", () => invoke("set_trainer_panel_background", { id: trainer.id, background: false }), "secondary"))) : null);
+}
+
+function panelRowFeedback(current, field) {
+  const messages = current.panelFeedback ??= new Map();
+  const node = h("p", { class: "trainer-panel-feedback muted", role: "status", "data-panel-feedback": field });
+  const paint = (element, message) => {
+    element.textContent = message?.text || "";
+    element.classList.toggle("trainer-panel-feedback-error", message?.error === true);
+  };
+  const liveNode = () => [...document.querySelectorAll("[data-panel-feedback]")]
+    .find((element) => element.dataset.panelFeedback === field);
+  paint(node, messages.get(field));
+  return {
+    node,
+    show(text, error = false) {
+      if (selection !== current || current.panel?.session?.gameConnection !== "connected") return;
+      const message = { text, error };
+      messages.set(field, message);
+      const live = liveNode();
+      if (live) paint(live, message);
+      if (!error) setTimeout(() => {
+        if (messages.get(field) !== message) return;
+        messages.delete(field);
+        if (selection === current) {
+          const live = liveNode();
+          if (live) paint(live, null);
+        }
+      }, 2400);
+    },
+  };
 }
 
 function trainerNativeControl(current, { name, key, label, checked, enabled, value }) {
   const field = JSON.stringify([key, label]);
+  const feedback = panelRowFeedback(current, field);
   const drafts = current.panelDrafts ??= new Map();
   const pending = current.panelControlsPending ??= new Set();
   const isSwitch = checked !== null;
@@ -1610,19 +1679,16 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     pending.add(field);
     for (const node of controls.querySelectorAll("button")) node.disabled = true;
     try {
-      await invoke("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
+      const result = await invoke("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
       if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
-      current.panelFeedback = !isSwitch && changes.value !== undefined ? "已应用 " + name + "。" : "";
+      if (result.value !== null) feedback.show((isSwitch ? "已保存 " : "已应用 ") + result.value);
+      else feedback.show(result.checked ? "已开启" : "已关闭");
     } catch (error) {
-      current.panelFeedback = String(error);
+      feedback.show(String(error), true);
     } finally {
       pending.delete(field);
       for (const node of controls.querySelectorAll("button")) node.disabled = !enabled;
-      if (selection === current) {
-        const liveFeedback = document.querySelector(".trainer-panel-feedback");
-        if (liveFeedback) liveFeedback.textContent = current.panelFeedback;
-        await refreshTrainerPanel(current);
-      }
+      if (selection === current) await refreshTrainerPanel(current);
     }
   };
   if (value !== null) {
@@ -1672,7 +1738,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     controls.append(toggle);
   }
   return h("li", "trainer-shortcut trainer-shortcut-native",
-    h("span", "trainer-shortcut-name", name), h("kbd", { class: "kbd", hidden: !key }, key), controls);
+    h("span", "trainer-shortcut-name", name), h("kbd", { class: "kbd", hidden: !key }, key), controls, feedback.node);
 }
 
 function detailVersionHeading(name, date, size, isLatest) {

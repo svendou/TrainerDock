@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
@@ -63,6 +64,8 @@ pub struct Settings {
     pub proxy_address: String,
     pub download_directory: Option<PathBuf>,
     previous_directories: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    game_executables: BTreeMap<u64, PathBuf>,
     pub options: Options,
 }
 
@@ -193,6 +196,25 @@ impl Store {
 
     pub fn settings(&self) -> Result<Settings, String> {
         Ok(self.access()?.settings.clone())
+    }
+
+    #[cfg(windows)]
+    pub fn game_executable(&self, id: u64) -> Option<PathBuf> {
+        self.access()
+            .ok()?
+            .settings
+            .game_executables
+            .get(&id)
+            .cloned()
+    }
+
+    #[cfg(windows)]
+    pub fn remember_game_executable(&self, id: u64, path: PathBuf) {
+        if self.game_executable(id).as_ref() != Some(&path) {
+            let _ = self.modify(|settings| {
+                settings.game_executables.insert(id, path);
+            });
+        }
     }
 
     pub fn set_options(&self, options: Options) -> Result<(), String> {

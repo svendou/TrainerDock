@@ -247,9 +247,17 @@ pub struct Session {
     root_id: String,
     key: String,
     ready: bool,
-    game_connected: bool,
+    game_connection: GameConnection,
     background: bool,
     shortcuts: Vec<Shortcut>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum GameConnection {
+    WaitingForGame,
+    WaitingForTrainer,
+    Connected,
 }
 
 #[derive(Clone, PartialEq, Serialize)]
@@ -262,23 +270,37 @@ pub struct Control {
     value: Option<String>,
 }
 
+#[derive(Default, Serialize)]
+pub struct ControlResult {
+    checked: Option<bool>,
+    value: Option<String>,
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;
     use std::{
         os::windows::{
-            ffi::OsStrExt,
+            ffi::{OsStrExt, OsStringExt},
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
         },
-        path::Path,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex, MutexGuard},
         time::Duration,
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_ELEVATION_REQUIRED, HWND, LPARAM, WAIT_TIMEOUT},
-        System::Threading::{
-            CreateProcessW, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
-            PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW, STARTUPINFOW,
+        Foundation::{ERROR_ELEVATION_REQUIRED, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_TIMEOUT},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
+            },
+            Threading::{
+                CreateProcessW, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+                WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_INFORMATION,
+                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW,
+                STARTUPINFOW,
+            },
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -340,24 +362,84 @@ mod windows {
         visible: Vec<HWND>,
     }
 
-    impl Process {
-        fn game_connected(&self, hwnd: HWND) -> bool {
-            if hwnd.is_null() {
-                return false;
+    fn live_process(pid: u32, access: u32) -> Option<OwnedHandle> {
+        let handle = unsafe { OpenProcess(access | PROCESS_SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+        (unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } == WAIT_TIMEOUT)
+            .then_some(handle)
+    }
+
+    fn process_image(pid: u32) -> Option<PathBuf> {
+        let handle = live_process(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut buffer = vec![0u16; 32768];
+        let mut size = buffer.len() as u32;
+        if unsafe {
+            QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buffer.as_mut_ptr(), &mut size)
+        } == 0
+        {
+            return None;
+        }
+        Some(PathBuf::from(std::ffi::OsString::from_wide(
+            &buffer[..size as usize],
+        )))
+    }
+
+    fn game_image_is_running(path: &Path) -> bool {
+        let Some(name) = path.file_name() else {
+            return false;
+        };
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut available = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+        while available != 0 {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&letter| letter == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let candidate = std::ffi::OsString::from_wide(&entry.szExeFile[..end]);
+            if candidate.eq_ignore_ascii_case(name)
+                && process_image(entry.th32ProcessID)
+                    .is_some_and(|image| image.as_os_str().eq_ignore_ascii_case(path.as_os_str()))
+            {
+                return true;
             }
-            let Some(pid) = controls::game_process_id(hwnd, self.pid)
+            available = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+        }
+        false
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn detects_the_executable_path_and_rejects_a_same_named_file() {
+        let app = std::env::current_exe().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let same_name = other.path().join(app.file_name().unwrap());
+        std::fs::write(&same_name, b"not running").unwrap();
+        assert!(game_image_is_running(&app));
+        assert!(!game_image_is_running(&same_name));
+    }
+
+    impl Process {
+        fn attached_game(&self, hwnd: HWND) -> Option<u32> {
+            if hwnd.is_null() {
+                return None;
+            }
+            let pid = controls::game_process_id(hwnd, self.pid)
                 .ok()
                 .flatten()
-                .filter(|&pid| pid != self.pid && pid != std::process::id())
-            else {
-                return false;
-            };
-            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-            if handle.is_null() {
-                return false;
-            }
-            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-            unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+                .filter(|&pid| pid != self.pid && pid != std::process::id())?;
+            live_process(pid, 0).map(|_| pid)
         }
 
         fn is_running(&self) -> bool {
@@ -507,18 +589,35 @@ mod windows {
             Ok(())
         }
 
-        pub fn session(&self, id: u64) -> Result<Option<Session>, String> {
+        pub fn session(
+            &self,
+            id: u64,
+            store: &crate::settings::Store,
+        ) -> Result<Option<Session>, String> {
             let active = self.active()?;
             Ok(active
                 .as_ref()
                 .filter(|process| process.id == id)
                 .map(|process| {
                     let windows = process.windows();
+                    let game_connection = if let Some(pid) = process.attached_game(windows.main) {
+                        if let Some(path) = process_image(pid) {
+                            store.remember_game_executable(id, path);
+                        }
+                        GameConnection::Connected
+                    } else if store
+                        .game_executable(id)
+                        .is_some_and(|path| game_image_is_running(&path))
+                    {
+                        GameConnection::WaitingForTrainer
+                    } else {
+                        GameConnection::WaitingForGame
+                    };
                     Session {
                         root_id: process.root_id.clone(),
                         key: process.key.clone(),
                         ready: !windows.main.is_null(),
-                        game_connected: process.game_connected(windows.main),
+                        game_connection,
                         background: windows.visible.is_empty(),
                         shortcuts: process.shortcuts.clone(),
                     }
@@ -570,7 +669,7 @@ mod windows {
             label: &str,
             checked: Option<bool>,
             value: Option<&str>,
-        ) -> Result<(), String> {
+        ) -> Result<ControlResult, String> {
             let active = self.active()?;
             let process = active
                 .as_ref()
@@ -580,7 +679,7 @@ mod windows {
             if hwnd.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if !process.game_connected(hwnd) {
+            if process.attached_game(hwnd).is_none() {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             controls::apply(hwnd, process.pid, key, label, checked, value)
@@ -640,7 +739,7 @@ mod windows {
             if windows.main.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if !process.game_connected(windows.main) {
+            if process.attached_game(windows.main).is_none() {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             let host_hwnd = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
@@ -739,7 +838,7 @@ impl Panel {
     ) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
-    pub fn session(&self, _: u64) -> Result<Option<Session>, String> {
+    pub fn session(&self, _: u64, _: &crate::settings::Store) -> Result<Option<Session>, String> {
         Ok(None)
     }
     pub fn set_background(&self, _: u64, _: bool) -> Result<(), String> {

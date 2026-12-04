@@ -1,4 +1,4 @@
-use super::Control;
+use super::{Control, ControlResult};
 use windows::{
     core::{Interface, Result, BSTR},
     Win32::{
@@ -221,7 +221,7 @@ pub(super) fn apply(
     label: &str,
     checked: Option<bool>,
     value: Option<&str>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<ControlResult, String> {
     let value = if let Some(value) = value {
         let value = value.trim();
         if value.len() > 24
@@ -246,6 +246,7 @@ pub(super) fn apply(
         return Err("该功能当前无法操作。".into());
     }
     let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
+    let mut result = ControlResult::default();
     unsafe {
         if let Some(value) = value {
             let number = row.number.as_ref().ok_or("该功能没有可编辑的数值。")?;
@@ -255,13 +256,14 @@ pub(super) fn apply(
             let actual = number
                 .CurrentValue()
                 .map_err(|_| "无法确认修改器写入的数值。")?;
-            if actual.to_string().parse::<f64>().ok() != value.parse::<f64>().ok() {
+            let actual = actual.to_string();
+            if actual.parse::<f64>().ok() != value.parse::<f64>().ok() {
                 return Err("原修改器拒绝了该数值。".into());
             }
+            result.value = Some(actual);
             if !row.adjustable {
-                return toggle
-                    .Toggle()
-                    .map_err(|_| "原修改器未能应用该数值。".into());
+                toggle.Toggle().map_err(|_| "原修改器未能应用该数值。")?;
+                return Ok(result);
             }
         }
         if let Some(checked) = checked {
@@ -274,9 +276,21 @@ pub(super) fn apply(
             if (state == ToggleState_On) != checked {
                 toggle.Toggle().map_err(|_| "原修改器未能操作该开关。")?;
             }
+            let state = toggle
+                .CurrentToggleState()
+                .map_err(|_| "无法确认开关状态。")?;
+            let expected = if checked {
+                ToggleState_On
+            } else {
+                ToggleState_Off
+            };
+            if state != expected {
+                return Err("原修改器尚未确认开关状态。".into());
+            }
+            result.checked = Some(checked);
         } else if value.is_none() {
             return Err("缺少要应用的状态或数值。".into());
         }
     }
-    Ok(())
+    Ok(result)
 }
