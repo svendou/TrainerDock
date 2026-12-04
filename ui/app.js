@@ -735,8 +735,14 @@ function renderCatalog() {
       ? Object.keys(filesByGame).map((id) => metadata.get(Number(id))).filter((trainer) => trainer && !trainer.unresolved)
       : catalog.trainers;
   if (!trainers.length) {
-    section.append(empty(catalogFilter === "favorites" ? "还没有收藏的修改器" : catalogFilter === "owned" ? "还没有下载过修改器" : "没有找到修改器",
-      catalogQuery ? button("清空搜索", clearSearch, "secondary") : null));
+    if (catalogFilter === "all" && catalogQuery) {
+      const message = /\p{Script=Han}/u.test(catalogQuery)
+        ? "未找到相关修改器，可以试试用英文游戏名搜索。"
+        : "未找到相关修改器，可以试试输入完整游戏名或换个关键词。";
+      section.append(h("p", { class: "catalog-no-results muted", role: "status" }, message));
+    } else {
+      section.append(empty(catalogFilter === "favorites" ? "还没有收藏的修改器" : catalogFilter === "owned" ? "还没有下载过修改器" : "没有找到修改器"));
+    }
     return section;
   }
   if (viewMode === "list") {
@@ -1182,19 +1188,26 @@ function renderDownloads() {
 
 /* ---------------------------------------------------------------- security */
 
-async function refreshSecurity() {
+async function refreshDefender() {
+  const directory = prefs?.downloadDirectory || "";
+  let status;
   try {
-    defender = await invoke("defender_status");
+    status = await invoke("defender_status");
   } catch {
-    defender = { available: false, excluded: null, realtime: null, directory: prefs?.downloadDirectory || "", command: "" };
+    status = { available: false, excluded: null, realtime: null, directory, command: "" };
   }
-  await refreshLibrary();
+  if (directory !== (prefs?.downloadDirectory || "") || (directory && status.directory !== directory)) return;
+  defender = status;
   if (defender.available && defender.excluded === false) {
     addNotice("defender", "warn", "下载目录尚未加入 Defender 排除项", "修改器可能被误删，点击查看处理方法", () => switchView("security"));
   } else {
     dropNotice("defender");
   }
   updateChrome();
+}
+
+async function refreshSecurity() {
+  await Promise.all([refreshDefender(), refreshLibrary()]);
   if (view === "security") render();
 }
 
@@ -1209,7 +1222,9 @@ function renderSecurity() {
     h("span", "muted", label), h("span", "tag tag-" + color, value));
   const command = d?.command || (dir ? `Add-MpPreference -ExclusionPath '${dir.replace(/'/g, "''")}'` : "");
   const exclude = button("添加下载目录排除项", async () => {
-    defender = await invoke("defender_exclude");
+    const status = await invoke("defender_exclude");
+    if (status.directory !== (prefs?.downloadDirectory || dir)) return;
+    defender = status;
     render();
     notify(defender.excluded === false ? "没有检测到排除项，请手动添加。" : "已把下载目录加入 Defender 排除项。", defender.excluded === false ? "warn" : "success");
   }, "secondary", "shieldCheck");
@@ -2117,16 +2132,7 @@ void (async () => {
   render();
   void loadCatalog();
   void pollRunning();
-  void invoke("defender_status").then((status) => {
-    defender = status;
-    if (status.available && status.excluded === false) {
-      addNotice("defender", "warn", "下载目录尚未加入 Defender 排除项", "修改器可能被误删，点击查看处理方法", () => switchView("security"));
-    }
-    updateChrome();
-  }).catch(() => {
-    defender = { available: false, excluded: null, realtime: null, directory: "", command: "" };
-    updateChrome();
-  });
+  void refreshDefender();
   if (Object.keys(filesByGame).length) void checkUpdates(true);
 })();
 setInterval(pollRunning, 6000);

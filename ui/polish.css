@@ -701,6 +701,7 @@ table.data-table tr { transition: background .12s; }
 .topbar-actions { flex: none; gap: 8px; margin-inline-start: auto; }
 .topbar-global { gap: 2px; }
 .source-status { padding: 0 6px; border: 0; background: transparent; }
+.catalog-no-results { margin: 24px 0; text-align: center; }
 .topbar-global .icon-btn { width: 30px; height: 30px; flex-basis: 30px; border-color: transparent; background: transparent; }
 .topbar-global .icon-btn:hover { border-color: var(--border); background: var(--bg-card-hover); }
 .window-controls { display: flex; flex: none; align-self: stretch; }

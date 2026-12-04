@@ -73,6 +73,7 @@ pub struct Runtime {
 
 pub struct Store {
     data_dir: PathBuf,
+    default_downloads: PathBuf,
     legacy_downloads: PathBuf,
     runtime: Mutex<Runtime>,
 }
@@ -136,7 +137,7 @@ fn migrate_folder(legacy: &Path, current: &Path, name: &str) -> bool {
 }
 
 impl Store {
-    pub fn load(data_dir: PathBuf, legacy: &Path) -> Result<Self, String> {
+    pub fn load(data_dir: PathBuf, legacy: &Path, install_dir: &Path) -> Result<Self, String> {
         // WebView2 owns its profile in the legacy directory and can keep it locked.
         migrate_folder(legacy, &data_dir, "downloads");
         let settings = std::fs::read(data_dir.join("settings.json")).or_else(|error| {
@@ -160,6 +161,7 @@ impl Store {
         };
         Ok(Self {
             data_dir,
+            default_downloads: install_dir.join("download"),
             legacy_downloads: legacy.join("downloads"),
             runtime: Mutex::new(Runtime { settings, client }),
         })
@@ -240,12 +242,13 @@ impl Store {
         settings
             .download_directory
             .clone()
-            .unwrap_or_else(|| self.data_dir.join("downloads"))
+            .unwrap_or_else(|| self.default_downloads.clone())
     }
 
     fn roots(&self, settings: &Settings) -> Vec<PathBuf> {
         let mut roots = vec![self.active_root(settings)];
         for path in [
+            self.default_downloads.clone(),
             self.data_dir.join("downloads"),
             self.legacy_downloads.clone(),
         ]
@@ -381,6 +384,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let legacy = temp.path().join("legacy");
         let current = temp.path().join("TrainerDock");
+        let install_dir = temp.path().join("Program Files").join("TrainerDock");
         std::fs::create_dir_all(legacy.join("EBWebView")).unwrap();
         std::fs::create_dir_all(legacy.join("downloads")).unwrap();
         std::fs::create_dir_all(legacy.join("backups")).unwrap();
@@ -399,14 +403,26 @@ mod tests {
         std::fs::write(legacy.join("settings.json"), original).unwrap();
         std::fs::write(legacy.join("downloads").join("file"), b"download").unwrap();
         std::fs::write(legacy.join("backups").join("file"), b"backup").unwrap();
-        let store = Store::load(current.clone(), &legacy).unwrap();
+        let store = Store::load(current.clone(), &legacy, &install_dir).unwrap();
         assert!(cache.is_file());
         assert_eq!(store.settings().unwrap().options.max_concurrent, 3);
         assert!(current.join("downloads/file").is_file());
         assert!(legacy.join("backups/file").is_file());
-        assert_eq!(store.snapshot().unwrap().1[0], current.join("downloads"));
+        let roots = store.snapshot().unwrap().1;
+        assert_eq!(roots[0], install_dir.join("download"));
+        assert!(roots.contains(&current.join("downloads")));
+        let custom_dir = temp.path().join("Custom");
+        store.set_directory(Some(custom_dir.clone())).unwrap();
+        let roots = store.snapshot().unwrap().1;
+        assert_eq!(roots[0], custom_dir.join("TrainerDock"));
+        assert!(roots.contains(&install_dir.join("download")));
+        store.set_directory(None).unwrap();
+        let roots = store.snapshot().unwrap().1;
+        assert_eq!(roots[0], install_dir.join("download"));
+        assert!(roots[0].is_dir());
+        assert!(roots.contains(&custom_dir.join("TrainerDock")));
         store.set_options(Options::default()).unwrap();
-        let restarted = Store::load(current, &legacy).unwrap();
+        let restarted = Store::load(current, &legacy, &install_dir).unwrap();
         assert_eq!(restarted.settings().unwrap().options.max_concurrent, 2);
         assert_eq!(
             std::fs::read(legacy.join("settings.json")).unwrap(),

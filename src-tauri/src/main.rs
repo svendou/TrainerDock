@@ -703,7 +703,12 @@ fn main() {
         .setup(|app| {
             let legacy_data_dir = app.path().app_local_data_dir()?;
             let data_dir = app.path().local_data_dir()?.join("TrainerDock");
-            let state = Store::load(data_dir, &legacy_data_dir).map_err(std::io::Error::other)?;
+            let exe = std::env::current_exe()?;
+            let install_dir = exe
+                .parent()
+                .ok_or_else(|| std::io::Error::other("无法取得 TrainerDock 的安装路径。"))?;
+            let state = Store::load(data_dir, &legacy_data_dir, install_dir)
+                .map_err(std::io::Error::other)?;
             #[cfg(windows)]
             if let Err(error) = settings::migrate_auto_start() {
                 eprintln!("{error}");

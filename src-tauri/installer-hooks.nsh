@@ -49,6 +49,7 @@ Var TrainerDockDirectUpgrade
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  CreateDirectory "$INSTDIR\download"
   ; Give the existing link a new icon location so Explorer drops its cached EXE icon.
   !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
   Pop $0
