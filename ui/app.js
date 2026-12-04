@@ -2003,7 +2003,6 @@ async function showAppUpdate() {
     const amount = h("span", { class: "app-update-amount", "aria-hidden": "true", hidden: true });
     const percentage = h("span", { class: "app-update-percentage", "aria-hidden": "true", hidden: true });
     const bar = h("progress", { "aria-label": "应用更新下载进度" });
-    const hint = h("p", "app-update-hint", "安装完成后，TrainerDock 会自动重新打开。");
     openModal({
       title: "正在更新 TrainerDock",
       sub: "升级到 v" + version,
@@ -2013,8 +2012,7 @@ async function showAppUpdate() {
       body: h("div", "app-update-detail",
         h("div", "app-update-status-row", status, percentage),
         h("div", "app-update-track", bar),
-        amount,
-        hint)
+        amount)
     });
     const progress = new Channel();
     progress.onmessage = ({ stage, downloaded, total }) => {

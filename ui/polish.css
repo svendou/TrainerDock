@@ -733,9 +733,8 @@ table.data-table tr { transition: background .12s; }
 .app-update-status-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .app-update-status { font-weight: 600; }
 .app-update-percentage { font-weight: 700; }
-.app-update-amount, .app-update-hint { color: var(--text-secondary); font-size: 12px; }
+.app-update-amount { color: var(--text-secondary); font-size: 12px; }
 .app-update-amount { justify-self: end; font-variant-numeric: tabular-nums; }
-.app-update-detail .app-update-hint { margin-top: 6px; }
 .close-choice { display: grid; gap: 14px; }
 .close-choice p { margin: 0; }
 .close-remember {
