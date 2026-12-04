@@ -247,6 +247,7 @@ pub struct Session {
     root_id: String,
     key: String,
     ready: bool,
+    game_connected: bool,
     background: bool,
     shortcuts: Vec<Shortcut>,
 }
@@ -276,8 +277,8 @@ mod windows {
     use windows_sys::Win32::{
         Foundation::{ERROR_ELEVATION_REQUIRED, HWND, LPARAM, WAIT_TIMEOUT},
         System::Threading::{
-            CreateProcessW, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
-            PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+            CreateProcessW, OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW,
+            PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW, STARTUPINFOW,
         },
         UI::{
             Input::KeyboardAndMouse::{
@@ -340,6 +341,25 @@ mod windows {
     }
 
     impl Process {
+        fn game_connected(&self, hwnd: HWND) -> bool {
+            if hwnd.is_null() {
+                return false;
+            }
+            let Some(pid) = controls::game_process_id(hwnd, self.pid)
+                .ok()
+                .flatten()
+                .filter(|&pid| pid != self.pid && pid != std::process::id())
+            else {
+                return false;
+            };
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+            if handle.is_null() {
+                return false;
+            }
+            let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+            unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+        }
+
         fn is_running(&self) -> bool {
             unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
         }
@@ -498,6 +518,7 @@ mod windows {
                         root_id: process.root_id.clone(),
                         key: process.key.clone(),
                         ready: !windows.main.is_null(),
+                        game_connected: process.game_connected(windows.main),
                         background: windows.visible.is_empty(),
                         shortcuts: process.shortcuts.clone(),
                     }
@@ -559,6 +580,9 @@ mod windows {
             if hwnd.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
+            if !process.game_connected(hwnd) {
+                return Err("等待游戏启动并连接修改器。".into());
+            }
             controls::apply(hwnd, process.pid, key, label, checked, value)
         }
 
@@ -615,6 +639,9 @@ mod windows {
             let windows = process.windows();
             if windows.main.is_null() {
                 return Err("还未找到修改器窗口。".into());
+            }
+            if !process.game_connected(windows.main) {
+                return Err("等待游戏启动并连接修改器。".into());
             }
             let host_hwnd = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
             unsafe {

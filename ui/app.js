@@ -1469,10 +1469,11 @@ async function refreshTrainerPanel(current) {
   const controlsChanged = JSON.stringify(current.nativeControls || []) !== JSON.stringify(nativeControls);
   current.nativeControls = nativeControls;
   if (current.panel && panel && previous?.ready === next?.ready &&
-      previous?.background === next?.background && previous?.rootId === next?.rootId && previous?.key === next?.key && !controlsChanged) return;
+      previous?.gameConnected === next?.gameConnected && previous?.background === next?.background &&
+      previous?.rootId === next?.rootId && previous?.key === next?.key && !controlsChanged) return;
   if (panel === current.panel && !controlsChanged) return;
   current.panel = panel;
-  if (!sameSession) {
+  if (!sameSession || next?.gameConnected === false) {
     current.panelFeedback = "";
     current.panelDrafts?.clear();
   }
@@ -1544,6 +1545,7 @@ function trainerPanelTab(current, file) {
   const executable = file && /\.exe$/i.test(file.name) ? file : null;
   const nativeControls = current.nativeControls || [];
   const shortcuts = nativeControls.length ? nativeControls : (session?.shortcuts || []);
+  const waitingForGame = session?.ready && !session.gameConnected;
   let emptyMessage;
   if (!session) {
     emptyMessage = executable && isRunning(executable) ? "请先关闭原窗口，再点「启动」。"
@@ -1554,7 +1556,7 @@ function trainerPanelTab(current, file) {
               : "请启动修改器";
   } else if (!session.ready) {
     emptyMessage = "正在等待修改器窗口…";
-  } else if (!shortcuts.length) {
+  } else if (!waitingForGame && !shortcuts.length) {
     emptyMessage = "当前版本暂无可用的快捷键，请点击「显示原窗口」。";
   }
   if (emptyMessage) {
@@ -1566,7 +1568,7 @@ function trainerPanelTab(current, file) {
   const rows = shortcuts.map(({ label, key, checked, enabled, value }) => {
     const name = translatedOptions.get(label) || label;
     if (enabled !== undefined) {
-      return trainerNativeControl(current, { name, key, label, checked, enabled, value });
+      return trainerNativeControl(current, { name, key, label, checked, enabled: enabled && !waitingForGame, value });
     }
     const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
     const action = isToggle ? "切换" : "执行";
@@ -1582,16 +1584,19 @@ function trainerPanelTab(current, file) {
         control.disabled = !session.background;
       }
     }, "secondary");
-    control.disabled = !session.background;
+    control.disabled = waitingForGame || !session.background;
     control.dataset.shortcut = key;
     control.title = action + "「" + name + "」";
     control.setAttribute("aria-label", action + " " + name + "（" + key + "）");
     if (isToggle) control.classList.add("trainer-switch");
     return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), h("kbd", "kbd", key), control);
   });
-  return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
-    session.background || nativeControls.length ? null : h("p", "trainer-panel-guidance muted", "点击「转入后台」后可使用面板内的按钮。"), feedback,
-    h("ul", "trainer-shortcuts", rows));
+  return h("section", { class: "trainer-panel" + (waitingForGame ? " trainer-panel-locked" : ""), "aria-label": "修改器控制面板" },
+    waitingForGame || session.background || nativeControls.length ? null : h("p", "trainer-panel-guidance muted", "点击「转入后台」后可使用面板内的按钮。"),
+    waitingForGame ? null : feedback,
+    h("ul", { class: "trainer-shortcuts", inert: waitingForGame }, rows),
+    waitingForGame ? h("div", "trainer-panel-wait",
+      h("p", { role: "status" }, "等待游戏启动")) : null);
 }
 
 function trainerNativeControl(current, { name, key, label, checked, enabled, value }) {

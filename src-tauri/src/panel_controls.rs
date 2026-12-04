@@ -39,7 +39,10 @@ struct Row {
     adjustable: bool,
 }
 
-fn rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
+fn automation_for_process(
+    hwnd: *mut std::ffi::c_void,
+    pid: u32,
+) -> Result<Option<(IUIAutomation, IUIAutomationElement)>> {
     unsafe {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
@@ -48,9 +51,42 @@ fn rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
             settings.SetTransactionTimeout(1500)?;
         }
         let root = automation.ElementFromHandle(HWND(hwnd))?;
-        if root.CurrentProcessId()? as u32 != pid {
+        Ok((root.CurrentProcessId()? as u32 == pid).then_some((automation, root)))
+    }
+}
+
+fn process_id_from_label(text: &str) -> Option<u32> {
+    let value = text
+        .split_once([':', '：'])
+        .map_or(text, |(_, value)| value)
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    (value != 0).then_some(value)
+}
+
+pub(super) fn game_process_id(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Option<u32>> {
+    let _apartment = Apartment::enter()?;
+    let Some((automation, root)) = automation_for_process(hwnd, pid)? else {
+        return Ok(None);
+    };
+    unsafe {
+        let condition = automation.CreatePropertyCondition(
+            UIA_AutomationIdPropertyId,
+            &VARIANT::from(BSTR::from("m_label_processid")),
+        )?;
+        let Ok(label) = root.FindFirst(TreeScope_Descendants, &condition) else {
+            return Ok(None);
+        };
+        Ok(process_id_from_label(&label.CurrentName()?.to_string()))
+    }
+}
+
+fn rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
+    unsafe {
+        let Some((automation, root)) = automation_for_process(hwnd, pid)? else {
             return Ok(Vec::new());
-        }
+        };
         let request = automation.CreateCacheRequest()?;
         for property in [
             UIA_AutomationIdPropertyId,
@@ -131,6 +167,21 @@ fn rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
         }
         list.retain(|row| !row.label.is_empty() && row.toggle.is_some());
         Ok(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_id_from_label;
+
+    #[test]
+    fn reads_only_a_reported_process_id() {
+        assert_eq!(process_id_from_label("进程ID："), None);
+        assert_eq!(process_id_from_label("Process ID: 0"), None);
+        assert_eq!(process_id_from_label("进程ID：1234"), Some(1234));
+        assert_eq!(process_id_from_label("Process ID: 4321 "), Some(4321));
+        assert_eq!(process_id_from_label("1234"), Some(1234));
+        assert_eq!(process_id_from_label("Process ID: not attached"), None);
     }
 }
 

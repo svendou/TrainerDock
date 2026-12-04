@@ -854,6 +854,13 @@ table.data-table tr { transition: background .12s; }
 .drawer-with-panel .drawer-hero .cover-wrap { max-height: clamp(64px, 15vh, 135px); }
 .drawer-with-panel .drawer-body { min-height: 0; }
 .trainer-panel { container-type: inline-size; }
+.trainer-panel-locked { position: relative; height: 100%; overflow: hidden; }
+.trainer-panel-locked .trainer-shortcuts { opacity: .28; }
+.trainer-panel-wait { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; }
+.trainer-panel-wait p {
+  margin: 0; padding: 12px 20px; border: 1px solid var(--border-strong);
+  border-radius: 10px; background: var(--bg-panel); font-size: 15px; font-weight: 600;
+}
 .trainer-panel-empty { min-height: 100%; display: grid; place-items: center; text-align: center; }
 .trainer-panel-empty p { margin: 0; padding: 16px; font-size: 16px; font-weight: 600; }
 .trainer-panel-guidance { margin: 0 0 8px; font-size: 13px; line-height: 1.6; }
