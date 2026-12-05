@@ -383,7 +383,8 @@ mod windows {
     };
     use windows_sys::Win32::{
         Foundation::{
-            ERROR_ELEVATION_REQUIRED, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT, WAIT_TIMEOUT,
+            ERROR_ELEVATION_REQUIRED, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT, WAIT_OBJECT_0,
+            WAIT_TIMEOUT,
         },
         System::{
             Diagnostics::ToolHelp::{
@@ -391,10 +392,9 @@ mod windows {
                 TH32CS_SNAPPROCESS,
             },
             Threading::{
-                CreateProcessW, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
-                WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_INFORMATION,
-                PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW,
-                STARTUPINFOW,
+                CreateProcessW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+                CREATE_NO_WINDOW, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SYNCHRONIZE, STARTF_USESHOWWINDOW, STARTUPINFOW,
             },
         },
         UI::{
@@ -492,7 +492,8 @@ mod windows {
         )))
     }
 
-    fn game_image_is_running(path: &Path) -> bool {
+    pub fn game_image_is_running(path: &Path) -> bool {
+        let path = dunce::simplified(path);
         let Some(name) = path.file_name() else {
             return false;
         };
@@ -774,7 +775,7 @@ mod windows {
         }
 
         fn is_running(&self) -> bool {
-            unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) == WAIT_TIMEOUT }
+            unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) != WAIT_OBJECT_0 }
         }
 
         fn windows(&self) -> TrainerWindows {
@@ -804,20 +805,27 @@ mod windows {
             }
         }
 
-        fn terminate(&self) -> bool {
+        fn request_exit(&self) -> Result<(), String> {
+            if !self.is_running() {
+                return Ok(());
+            }
+            // Let the trainer finish its own shutdown and display any exit confirmation.
+            let mut background = self.background.lock().map_err(|_| "后台窗口暂时不可用。")?;
+            background.enabled = false;
             let hwnd = self.windows().main;
-            if !hwnd.is_null() && unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0 {
-                unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 1500) };
+            if !hwnd.is_null() {
+                background.show_auxiliary(self.pid, hwnd);
+                unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
             }
-            if self.is_running() {
-                unsafe {
-                    let handle = self.handle.as_raw_handle();
-                    if TerminateProcess(handle, 1) != 0 {
-                        WaitForSingleObject(handle, 2000);
-                    }
-                }
+            drop(background);
+            if unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 8000) } == WAIT_OBJECT_0 {
+                return Ok(());
             }
-            !self.is_running()
+            let hwnd = self.windows().main;
+            if !hwnd.is_null() {
+                unsafe { ShowWindowAsync(hwnd, SW_RESTORE) };
+            }
+            Err("修改器仍在运行，请在原窗口确认退出后再启动。".into())
         }
 
         fn evaluate(&self, store: &crate::settings::Store) -> Option<ActiveSession> {
@@ -840,9 +848,12 @@ mod windows {
                             .disconnected_at
                             .get_or_insert_with(std::time::Instant::now);
                         if since.elapsed() >= Duration::from_secs(12) {
+                            life.was_connected = false;
+                            life.disconnected_at = None;
                             drop(life);
-                            self.terminate();
-                            return None;
+                            if self.request_exit().is_ok() {
+                                return None;
+                            }
                         }
                     } else {
                         life.disconnected_at = None;
@@ -904,6 +915,10 @@ mod windows {
     pub struct Panel(Mutex<Option<Arc<Process>>>);
 
     impl Panel {
+        pub fn is_active_for(&self, id: u64) -> Result<bool, String> {
+            Ok(self.active()?.as_ref().is_some_and(|p| p.id == id))
+        }
+
         fn active(&self) -> Result<MutexGuard<'_, Option<Arc<Process>>>, String> {
             let mut active = self.0.lock().map_err(|_| "控制面板暂时不可用。")?;
             if active.as_ref().is_some_and(|process| !process.is_running()) {
@@ -994,10 +1009,21 @@ mod windows {
                     drop(process);
                     std::thread::sleep(Duration::from_millis(60));
                 }
-                watcher_app
-                    .state::<crate::hotkeys::GlobalHotkeys>()
-                    .sync(&watcher_app, None, &[]);
-                crate::tray::refresh(&watcher_app, None);
+                // A new session can already own the tray and hotkeys by the time this watcher exits.
+                let operations = watcher_app.state::<crate::TrainerOperations>();
+                let _operation = operations.0.blocking_lock();
+                if watcher_app
+                    .state::<Panel>()
+                    .active()
+                    .is_ok_and(|active| active.is_none())
+                {
+                    watcher_app.state::<crate::hotkeys::GlobalHotkeys>().sync(
+                        &watcher_app,
+                        None,
+                        &[],
+                    );
+                    crate::tray::refresh(&watcher_app, None);
+                }
             }) {
                 *active = Some(process);
                 return Err(format!(
@@ -1164,10 +1190,12 @@ mod windows {
 
         pub fn stop_active(&self) -> Result<bool, String> {
             let mut active = self.active()?;
-            let Some(process) = active.take() else {
+            let Some(process) = active.as_ref() else {
                 return Ok(false);
             };
-            Ok(process.terminate())
+            process.request_exit()?;
+            *active = None;
+            Ok(true)
         }
 
         pub fn stop(&self, id: u64, root_id: &str, key: &str) -> Result<bool, String> {
@@ -1181,11 +1209,9 @@ mod windows {
             else {
                 return Ok(false);
             };
-            let stopped = process.terminate();
-            if stopped {
-                *active = None;
-            }
-            Ok(stopped)
+            process.request_exit()?;
+            *active = None;
+            Ok(true)
         }
 
         pub fn trigger(
@@ -1222,7 +1248,7 @@ mod windows {
 }
 
 #[cfg(windows)]
-pub use windows::{ensure_num_lock, num_lock_enabled, Panel};
+pub use windows::{ensure_num_lock, game_image_is_running, num_lock_enabled, Panel};
 
 #[cfg(not(windows))]
 pub fn num_lock_enabled() -> bool {

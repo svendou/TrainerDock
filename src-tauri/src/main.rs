@@ -38,6 +38,17 @@ use settings::{Options, Preferences, ProxyMode, Settings, Store};
 struct Transfers(Mutex<HashMap<u64, Arc<AtomicBool>>>);
 
 #[derive(Default)]
+struct TrainerOperations(tokio::sync::Mutex<()>);
+
+impl TrainerOperations {
+    fn begin(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
+        self.0
+            .try_lock()
+            .map_err(|_| "正在启动或停止修改器，请稍候。".into())
+    }
+}
+
+#[derive(Default)]
 struct CachedOptions(Mutex<HashMap<u64, Vec<catalog::TrainerOption>>>);
 
 impl CachedOptions {
@@ -452,12 +463,20 @@ async fn launch_trainer(
     state: State<'_, Store>,
     cached_options: State<'_, CachedOptions>,
 ) -> Result<Launched, String> {
+    let operations = app.state::<TrainerOperations>();
+    let _operation = operations.begin()?;
     let file = local_file(&state, id, &key, &root_id).await?;
     if !has_ext(&file, "exe") {
         return Err("此版本是压缩包。请先解压后再启动。".into());
     }
     let config = state.settings()?;
     let panel_mode = panel_mode.unwrap_or(true);
+    #[cfg(windows)]
+    if !panel_mode
+        && (app.state::<panel::Panel>().is_active_for(id)? || panel::game_image_is_running(&file))
+    {
+        return Err("此修改器已在运行，请先退出已有实例。".into());
+    }
     let launched = Launched {
         elevated: system::is_elevated() || config.options.run_as_admin,
     };
@@ -522,9 +541,11 @@ async fn launch_trainer(
 
 #[tauri::command]
 async fn restart_elevated(app: AppHandle) -> Result<(), String> {
+    let operations = app.state::<TrainerOperations>();
+    let _operation = operations.begin()?;
     let app_for_stop = app.clone();
     blocking(move || {
-        let _ = app_for_stop.state::<panel::Panel>().stop_active();
+        app_for_stop.state::<panel::Panel>().stop_active()?;
         app_for_stop
             .state::<hotkeys::GlobalHotkeys>()
             .sync(&app_for_stop, None, &[]);
@@ -677,14 +698,30 @@ async fn choose_game_executable(
 }
 
 #[tauri::command]
-fn launch_game(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
+async fn launch_game(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
     let exe = state
         .game_executable(id)
         .filter(|path| path.is_file() && has_ext(path, "exe"))
         .ok_or("尚未记录该游戏的程序位置，可点击「关联游戏程序」手动指定。")?;
-    app.opener()
-        .open_path(exe.to_string_lossy(), None::<&str>)
-        .map_err(|_| "无法启动游戏程序。".into())
+    blocking(move || {
+        if let Some(id) = scanner::steam_app_id(&exe) {
+            return app
+                .opener()
+                .open_url(format!("steam://rungameid/{id}"), None::<&str>)
+                .map_err(|_| "无法打开 Steam，请先启动 Steam 后重试。".into());
+        }
+        #[cfg(windows)]
+        {
+            system::launch_game_file(&exe)
+        }
+        #[cfg(not(windows))]
+        {
+            app.opener()
+                .open_path(exe.to_string_lossy(), None::<&str>)
+                .map_err(|_| "无法启动游戏程序。".into())
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -746,6 +783,8 @@ async fn stop_trainer(
     state: State<'_, Store>,
     app: AppHandle,
 ) -> Result<(), String> {
+    let operations = app.state::<TrainerOperations>();
+    let _operation = operations.begin()?;
     let file = local_file(&state, id, &key, &root_id).await?;
     if !has_ext(&file, "exe") {
         return Err("此版本没有可停止的 EXE 修改器。".into());
@@ -856,6 +895,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Transfers::default())
+        .manage(TrainerOperations::default())
         .manage(CachedOptions::default())
         .manage(hotkeys::GlobalHotkeys::default())
         .manage(panel::Panel::default())

@@ -2238,9 +2238,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
           switchUpdated = true;
         }
         feedback.clear();
-      } else if (result.value !== null) {
-        feedback.show((isSwitch ? "已保存 " : "已发送应用指令，数值 ") + result.value);
-      }
+      } else if (result.value !== null) feedback.clear();
     } catch (error) {
       feedback.show(String(error), true);
     } finally {

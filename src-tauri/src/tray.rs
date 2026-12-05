@@ -77,10 +77,23 @@ pub fn setup(app: &App) -> tauri::Result<()> {
                 }
             }
             "tray-stop-trainer" => {
-                let _ = app.state::<crate::panel::Panel>().stop_active();
-                app.state::<crate::hotkeys::GlobalHotkeys>()
-                    .sync(app, None, &[]);
-                refresh(app, None);
+                use tauri_plugin_dialog::DialogExt;
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let operations = app.state::<crate::TrainerOperations>();
+                    let Ok(_operation) = operations.begin() else {
+                        return;
+                    };
+                    match app.state::<crate::panel::Panel>().stop_active() {
+                        Ok(true) => {
+                            app.state::<crate::hotkeys::GlobalHotkeys>()
+                                .sync(&app, None, &[]);
+                            refresh(&app, None);
+                        }
+                        Err(error) => app.dialog().message(error).title("停止修改器").show(|_| {}),
+                        Ok(false) => {}
+                    }
+                });
             }
             "tray-quit" => app.exit(0),
             _ => {}

@@ -168,7 +168,6 @@ pub fn scan() -> Vec<Game> {
     games
 }
 
-#[cfg(any(windows, test))]
 fn vdf_value(line: &str, key: &str) -> Option<String> {
     let mut fields = line.trim().split('"');
     if fields.next()? != "" || fields.next()? != key {
@@ -177,6 +176,48 @@ fn vdf_value(line: &str, key: &str) -> Option<String> {
     fields.next()?;
     let value = fields.next()?.replace("\\\\", "\\");
     (!value.is_empty()).then_some(value)
+}
+
+/// Resolve a selected game executable, including executables in Binaries/Win64,
+/// to the installed Steam app that owns its directory.
+pub fn steam_app_id(exe: &std::path::Path) -> Option<u32> {
+    let game = exe.ancestors().skip(1).find(|dir| {
+        let Some(common) = dir.parent() else {
+            return false;
+        };
+        common
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("common"))
+            && common
+                .parent()
+                .and_then(|p| p.file_name())
+                .is_some_and(|name| name.eq_ignore_ascii_case("steamapps"))
+    })?;
+    let folder = game.file_name()?;
+    let steamapps = game.parent()?.parent()?;
+    for entry in std::fs::read_dir(steamapps).ok()?.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("appmanifest_"))
+            .and_then(|n| n.strip_suffix(".acf"))
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|id| *id > 0)
+        else {
+            continue;
+        };
+        let Ok(data) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let field = |key| data.lines().find_map(|line| vdf_value(line, key));
+        if field("appid").and_then(|v| v.parse::<u32>().ok()) == Some(id)
+            && field("installdir")
+                .is_some_and(|dir| folder.eq_ignore_ascii_case(std::ffi::OsStr::new(&dir)))
+        {
+            return Some(id);
+        }
+    }
+    None
 }
 
 #[cfg(any(windows, test))]
@@ -235,6 +276,27 @@ mod tests {
             Some(r"D:\SteamLibrary")
         );
         assert_eq!(vdf_value(r#""name_extra" "Demo""#, "name"), None);
+    }
+
+    #[test]
+    fn resolves_only_the_manifest_for_the_selected_installation() {
+        let lib = tempfile::tempdir().unwrap();
+        let apps = lib.path().join("steamapps");
+        std::fs::create_dir(&apps).unwrap();
+        std::fs::write(
+            apps.join("appmanifest_42.acf"),
+            "\"appid\" \"42\"\n\"installdir\" \"Test Game\"",
+        )
+        .unwrap();
+        assert_eq!(
+            steam_app_id(&apps.join("common/Test Game/Binaries/Win64/game.exe")),
+            Some(42)
+        );
+        assert_eq!(
+            steam_app_id(&apps.join("common/Test Game Demo/game.exe")),
+            None
+        );
+        assert_eq!(steam_app_id(&lib.path().join("Test Game/game.exe")), None);
     }
 
     #[test]

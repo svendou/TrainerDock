@@ -193,6 +193,39 @@ mod imp {
         }
     }
 
+    pub fn launch_game_file(file: &Path) -> Result<(), String> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+        let dir = file.parent().ok_or("找不到游戏目录。")?;
+        let wide = |p: &Path| {
+            dunce::simplified(p)
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<_>>()
+        };
+        let exe = wide(file);
+        let cwd = wide(dir);
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                exe.as_ptr(),
+                std::ptr::null(),
+                cwd.as_ptr(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            return Err(format!(
+                "Windows 无法启动游戏程序（错误 {}）。",
+                result as isize
+            ));
+        }
+        Ok(())
+    }
+
     pub fn restart_self_elevated() -> Result<(), String> {
         if is_elevated() {
             return Ok(());
@@ -243,8 +276,9 @@ mod imp {
                        if ($path -ne $target) {{ continue }}
                        $handle = $p.Handle
                        if (!$p.HasExited) {{
-                           if (!$p.CloseMainWindow() -or !$p.WaitForExit(1200)) {{ $p.Kill() }}
-                           if (!$p.WaitForExit(2000)) {{ $retry = $true }}
+                           if (!$p.CloseMainWindow() -or !$p.WaitForExit(8000)) {{
+                               if (!$p.HasExited) {{ exit 6 }}
+                           }}
                        }}
                    }} catch {{
                        if (!$p.HasExited) {{ $retry = $true }}
@@ -265,6 +299,7 @@ mod imp {
         }
         match code {
             Some(0) => Ok(()),
+            Some(6) => Err("修改器仍在运行，请在原窗口确认退出后再启动。".into()),
             Some(1223) => Err("已取消管理员授权，修改器仍在运行。".into()),
             _ => Err("Windows 无法关闭此修改器，请在原窗口中关闭。".into()),
         }
@@ -320,7 +355,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn stops_only_the_requested_executable_path() {
+    fn does_not_force_kill_a_windowless_process_or_its_namesake() {
         use std::{os::windows::process::CommandExt, process::Command};
 
         let first = tempfile::tempdir().unwrap();
@@ -347,8 +382,8 @@ mod tests {
         let _ = other_process.kill();
         let _ = requested_process.wait();
         let _ = other_process.wait();
-        assert_eq!(result, Ok(()));
-        assert!(stopped && other_running);
+        assert!(result.is_err());
+        assert!(!stopped && other_running);
     }
 
     #[test]
