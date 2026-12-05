@@ -46,6 +46,7 @@ struct Row {
     key: String,
     label: String,
     toggle: Option<IUIAutomationTogglePattern>,
+    button: Option<IUIAutomationElement>,
     number: Option<IUIAutomationValuePattern>,
     enabled: bool,
     adjustable: bool,
@@ -94,9 +95,11 @@ pub(super) fn game_process_id(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<P
             UIA_AutomationIdPropertyId,
             &VARIANT::from(BSTR::from("m_label_processid")),
         )?;
-        let Ok(label) = root.FindFirst(TreeScope_Descendants, &condition) else {
+        let labels = root.FindAll(TreeScope_Descendants, &condition)?;
+        if labels.Length()? == 0 {
             return Ok(ProcessIdProbe::MissingLabel);
-        };
+        }
+        let label = labels.GetElement(0)?;
         Ok(
             match process_id_from_label(&label.CurrentName()?.to_string()) {
                 Some(found) => ProcessIdProbe::Attached(found),
@@ -169,6 +172,7 @@ fn rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
                 "m_toggle_button" if row.toggle.is_none() => {
                     row.enabled = node.CachedIsEnabled()?.as_bool();
                     row.toggle = node.GetCachedPatternAs(UIA_TogglePatternId).ok();
+                    row.button = Some(node);
                 }
                 "m_input" if node.CachedControlType()? == UIA_CustomControlTypeId => {
                     row.adjustable = true
@@ -245,6 +249,7 @@ pub(super) fn apply(
     label: &str,
     checked: Option<bool>,
     value: Option<&str>,
+    shortcut: Option<impl FnOnce(&IUIAutomationElement) -> std::result::Result<(), String>>,
 ) -> std::result::Result<ControlResult, String> {
     let value = if let Some(value) = value {
         let value = value.trim();
@@ -270,6 +275,11 @@ pub(super) fn apply(
         return Err("该功能当前无法操作。".into());
     }
     let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
+    // Some WPF toggle peers change IsChecked without raising the trainer's Click event.
+    let activate = || match shortcut {
+        Some(send) => send(row.button.as_ref().ok_or("找不到原修改器按钮。")?),
+        None => unsafe { toggle.Toggle() }.map_err(|_| "原修改器未能执行该功能。".to_owned()),
+    };
     let mut result = ControlResult::default();
     unsafe {
         if let Some(value) = value {
@@ -286,7 +296,7 @@ pub(super) fn apply(
             }
             result.value = Some(actual);
             if !row.adjustable {
-                toggle.Toggle().map_err(|_| "原修改器未能应用该数值。")?;
+                activate()?;
                 return Ok(result);
             }
         }
@@ -298,7 +308,7 @@ pub(super) fn apply(
                 .CurrentToggleState()
                 .map_err(|_| "无法读取开关状态。")?;
             if (state == ToggleState_On) != checked {
-                toggle.Toggle().map_err(|_| "原修改器未能操作该开关。")?;
+                activate()?;
             }
             let expected = if checked {
                 ToggleState_On
@@ -308,7 +318,7 @@ pub(super) fn apply(
             let mut state = toggle
                 .CurrentToggleState()
                 .map_err(|_| "无法确认开关状态。")?;
-            for _ in 0..6 {
+            for _ in 0..20 {
                 if state == expected {
                     break;
                 }

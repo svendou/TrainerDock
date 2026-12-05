@@ -1693,8 +1693,10 @@ async function refreshTrainerPanel(current) {
   if (panel === current.panel && !controlsChanged) return;
   current.panel = panel;
   if (!sameSession || next?.gameConnection !== "connected") {
-    current.panelFeedback?.clear();
     current.panelDrafts?.clear();
+    for (const [field, message] of current.panelFeedback || []) {
+      if (!sameSession || !message.error) current.panelFeedback.delete(field);
+    }
   }
   if (next?.gameConnection === "connected" && nativeControls.length) {
     const sessionToken = next.key + ":" + next.rootId;
@@ -2019,34 +2021,34 @@ function trainerPanelTab(current, file) {
     }
     const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
     const action = isToggle ? "切换" : "执行";
-    const feedback = panelRowFeedback(current, JSON.stringify([key, label]));
-    const control = button(isToggle ? h("span", { class: "trainer-switch-track", "aria-hidden": "true" }) : action, async () => {
+    const field = JSON.stringify([key, label]);
+    const pending = current.panelControlsPending ??= new Set();
+    const feedback = panelRowFeedback(current, field);
+    const control = button(action, async () => {
+      if (pending.has(field)) return;
+      pending.add(field);
       control.disabled = true;
+      const keyButton = kbdNode.querySelector(".panel-key-action");
+      if (keyButton) keyButton.disabled = true;
       try {
         await invoke("trigger_trainer_panel_shortcut", { id: trainer.id, key });
         feedback.show("已发送 " + key + "。");
       } catch (error) {
         feedback.show(String(error), true);
       } finally {
-        control.disabled = !session.background;
+        pending.delete(field);
+        const active = current.panel?.session;
+        control.disabled = active?.gameConnection !== "connected";
+        if (keyButton) keyButton.disabled = control.disabled;
+        if (!control.isConnected && selection === current) renderDetails();
+        if (selection === current) await refreshTrainerPanel(current);
       }
     }, "secondary");
-    control.disabled = waitingForGame || !session.background;
+    control.disabled = waitingForGame || pending.has(field);
     control.dataset.shortcut = key;
     control.title = action + "「" + name + "」";
     control.setAttribute("aria-label", action + " " + name + "（" + key + "）");
-    if (isToggle) control.classList.add("trainer-switch");
-    const customShortcut = (prefs?.hotkeyBindings?.[trainer.id] || [])
-      .find((b) => b.key === key && b.label === label)?.shortcut;
-    const kbdNode = h("button", {
-      class: "kbd-btn" + (customShortcut ? " kbd-custom" : ""),
-      type: "button",
-      title: customShortcut ? "自定义全局热键 " + customShortcut + "（点击修改）" : "点击自定义无小键盘全局热键",
-      onclick: (event) => {
-        event.stopPropagation();
-        openHotkeyBindModal(trainer.id, key, label, name);
-      }
-    }, customShortcut ? "⚡ " + customShortcut : (key || "绑键"));
+    const kbdNode = panelKeyButtons(trainer.id, key, label, name, control);
     return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), kbdNode, control, feedback.node);
   });
 
@@ -2118,7 +2120,7 @@ function trainerPanelTab(current, file) {
       ], catFilter, (nextCat) => {
         current.panelCategory = nextCat;
         renderDetails();
-      }) : h("span", { class: "muted", style: "font-size:11.5px" }, "点击任意键位可自定义全局快捷键（无需小键盘）"),
+      }) : null,
       remapActions);
   }
 
@@ -2137,7 +2139,6 @@ function trainerPanelTab(current, file) {
     elevationBanner,
     numlockBanner,
     waitBanner,
-    waitingForGame || session.background || nativeControls.length ? null : h("p", "trainer-panel-guidance muted", "点击「转入后台」后可使用面板内的按钮。"),
     waitingForGame ? null : h("p", { class: "trainer-panel-connected", role: "status" }, gameConnectionLabel(session)),
     presetsBar,
     filterBar,
@@ -2158,7 +2159,9 @@ function panelRowFeedback(current, field) {
   return {
     node,
     show(text, error = false) {
-      if (selection !== current || current.panel?.session?.gameConnection !== "connected") return;
+      const session = current.panel?.session;
+      if (selection !== current || !session) return;
+      if (!error && session.gameConnection !== "connected") return;
       const message = { text, error };
       messages.set(field, message);
       const live = liveNode();
@@ -2175,30 +2178,52 @@ function panelRowFeedback(current, field) {
   };
 }
 
+function panelKeyButtons(id, key, label, name, action) {
+  const custom = (prefs?.hotkeyBindings?.[id] || []).find((b) => b.key === key && b.label === label)?.shortcut;
+  const shortcut = custom || key;
+  const execute = shortcut && action ? h("button", {
+    class: "kbd-btn panel-key-action" + (custom ? " kbd-custom" : ""),
+    type: "button", disabled: action.disabled,
+    title: "执行「" + name + "」", "aria-label": "执行 " + name + "（" + shortcut + "）",
+    onclick: () => action.click()
+  }, shortcut) : null;
+  const edit = h("button", {
+    class: "kbd-btn", type: "button", title: "更改快捷键", "aria-label": "更改 " + name + " 的快捷键",
+    onclick: () => openHotkeyBindModal(id, key, label, name)
+  }, "改键");
+  return h("span", "panel-key-buttons", execute, edit);
+}
+
 function trainerNativeControl(current, { name, key, label, checked, enabled, value }) {
   const field = JSON.stringify([key, label]);
   const feedback = panelRowFeedback(current, field);
   const drafts = current.panelDrafts ??= new Map();
   const pending = current.panelControlsPending ??= new Set();
+  const disabled = !enabled || pending.has(field);
   const isSwitch = checked !== null;
   const controls = h("div", "trainer-native-actions");
   const send = async (changes) => {
     if (!enabled || pending.has(field)) return;
     pending.add(field);
     for (const node of controls.querySelectorAll("button")) node.disabled = true;
+    const keyButton = kbdNode.querySelector(".panel-key-action");
+    if (keyButton) keyButton.disabled = true;
     try {
       const result = await invoke("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
       if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
-      if (result.value !== null) feedback.show((isSwitch ? "已保存 " : "已应用 ") + result.value);
-      else feedback.show(result.checked ? "已开启" : "已关闭");
+      if (result.checked !== null) feedback.show(result.checked ? "已开启" : "已关闭");
+      else if (result.value !== null) feedback.show((isSwitch ? "已保存 " : "已发送应用指令，数值 ") + result.value);
     } catch (error) {
       feedback.show(String(error), true);
     } finally {
       pending.delete(field);
       for (const node of controls.querySelectorAll("button")) node.disabled = !enabled;
+      if (keyButton) keyButton.disabled = !enabled;
+      if (!controls.isConnected && selection === current) renderDetails();
       if (selection === current) await refreshTrainerPanel(current);
     }
   };
+  let action;
   if (value !== null) {
     const input = h("input", {
       class: "trainer-number", type: "text", inputmode: "decimal", maxlength: 24,
@@ -2222,12 +2247,14 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
         form.requestSubmit();
       };
       controls.addEventListener("focusout", (event) => {
-        if (!controls.contains(event.relatedTarget) && drafts.has(field)) {
+        const goingToKey = event.relatedTarget?.closest(".panel-key-action")?.closest("li") === controls.closest("li");
+        if (!goingToKey && !controls.contains(event.relatedTarget) && drafts.has(field)) {
           void send({ value: drafts.get(field) });
         }
       });
     } else {
-      form.append(h("button", { class: "btn btn-secondary btn-sm", type: "submit", disabled: !enabled, "aria-label": "应用 " + name }, "应用"));
+      action = h("button", { class: "btn btn-secondary btn-sm", type: "submit", disabled, "aria-label": "应用 " + name }, "应用");
+      form.append(action);
     }
     controls.append(form);
   }
@@ -2242,8 +2269,9 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     toggle.setAttribute("aria-checked", String(checked));
     toggle.setAttribute("aria-label", name);
     toggle.dataset.shortcut = field;
-    toggle.disabled = !enabled;
+    toggle.disabled = disabled;
     controls.append(toggle);
+    action = toggle;
   }
   const pinned = pinnedControls.get(current.trainer.id)?.has(field);
   const pinBtn = h("button", {
@@ -2256,17 +2284,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
       togglePinControl(current.trainer.id, field);
     }
   }, pinned ? "★" : "☆");
-  const customShortcut = (prefs?.hotkeyBindings?.[current.trainer.id] || [])
-    .find((b) => b.key === key && b.label === label)?.shortcut;
-  const kbdNode = h("button", {
-    class: "kbd-btn" + (customShortcut ? " kbd-custom" : ""),
-    type: "button",
-    title: customShortcut ? "自定义全局热键 " + customShortcut + "（点击修改）" : "点击自定义无小键盘全局热键",
-    onclick: (event) => {
-      event.stopPropagation();
-      openHotkeyBindModal(current.trainer.id, key, label, name);
-    }
-  }, customShortcut ? "⚡ " + customShortcut : (key || "绑键"));
+  const kbdNode = panelKeyButtons(current.trainer.id, key, label, name, action);
   return h("li", "trainer-shortcut trainer-shortcut-native",
     h("div", "trainer-shortcut-head", pinBtn, h("span", "trainer-shortcut-name", name)),
     kbdNode,

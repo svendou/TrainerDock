@@ -1024,6 +1024,7 @@ table.data-table tr { transition: background .12s; }
   border-radius: 5px;
   white-space: nowrap;
 }
+.panel-key-buttons { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .kbd-btn:hover {
   border-color: var(--accent);
   color: var(--text-primary);

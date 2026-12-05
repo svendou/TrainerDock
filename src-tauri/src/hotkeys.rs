@@ -333,6 +333,7 @@ mod imp {
                                     let _ = app_for_call
                                         .state::<crate::panel::Panel>()
                                         .trigger_bound_control(
+                                            app_for_call.state::<crate::settings::Store>().inner(),
                                             entry.trainer_id,
                                             &entry.key,
                                             &entry.label,

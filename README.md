@@ -30,6 +30,6 @@ npm run tauri dev
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-Windows 打包流程由 GitHub Actions 执行。把开发分支合并到 `main` 后，在 `main` 的提交上推送与项目版本一致的 `v*` 标签即可生成并发布 Windows x64 安装包。
+每次修复后，递增版本号，将修复提交到 `main`，并推送与项目版本一致的新 `v*` 标签。GitHub Actions 会构建并发布 Windows x64 安装包，供用户下载测试。
 
 在 `release-notes/<标签>.md` 里每行以 `- ` 开头写一条用户可见的改动。软件内更新弹窗从目标版本的 Git 标签读取这份说明。

@@ -693,7 +693,12 @@ async fn trigger_trainer_panel_shortcut(
     id: u64,
     key: String,
 ) -> Result<(), String> {
-    blocking(move || window.state::<panel::Panel>().trigger(&window, id, &key)).await
+    blocking(move || {
+        window
+            .state::<panel::Panel>()
+            .trigger(&window, window.state::<Store>().inner(), id, &key)
+    })
+    .await
 }
 
 #[cfg(windows)]
@@ -710,11 +715,18 @@ async fn apply_trainer_panel_control(
     label: String,
     checked: Option<bool>,
     value: Option<String>,
-    app: AppHandle,
+    window: tauri::WebviewWindow,
 ) -> Result<panel::ControlResult, String> {
     blocking(move || {
-        app.state::<panel::Panel>()
-            .apply_control(id, &key, &label, checked, value.as_deref())
+        window.state::<panel::Panel>().apply_control(
+            &window,
+            window.state::<Store>().inner(),
+            id,
+            &key,
+            &label,
+            checked,
+            value.as_deref(),
+        )
     })
     .await
 }

@@ -351,6 +351,7 @@ pub struct ControlResult {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use ::windows::Win32::UI::Accessibility::IUIAutomationElement;
     use std::{
         os::windows::{
             ffi::{OsStrExt, OsStringExt},
@@ -361,7 +362,9 @@ mod windows {
         time::Duration,
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_ELEVATION_REQUIRED, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_TIMEOUT},
+        Foundation::{
+            ERROR_ELEVATION_REQUIRED, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT, WAIT_TIMEOUT,
+        },
         System::{
             Diagnostics::ToolHelp::{
                 CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -383,7 +386,7 @@ mod windows {
                 VK_SHIFT, VK_SUBTRACT,
             },
             WindowsAndMessaging::{
-                EnumWindows, GetForegroundWindow, GetWindow, GetWindowTextLengthW,
+                EnumWindows, GetForegroundWindow, GetWindow, GetWindowRect, GetWindowTextLengthW,
                 GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SetForegroundWindow,
                 ShowWindowAsync, GW_OWNER, SW_HIDE, SW_RESTORE, SW_SHOWNA, WM_CLOSE,
             },
@@ -440,6 +443,7 @@ mod windows {
     struct TrainerWindows {
         pid: u32,
         main: HWND,
+        main_rank: (bool, bool),
         visible: Vec<HWND>,
     }
 
@@ -514,7 +518,7 @@ mod windows {
     enum Attachment {
         Connected(u32),
         Unattached,
-        ClassicWindow,
+        MissingLabel,
     }
 
     pub fn num_lock_enabled() -> bool {
@@ -629,8 +633,8 @@ mod windows {
             }
             // Hold the chord long enough (~70ms) for FLiNG's GetAsyncKeyState polling loop.
             std::thread::sleep(Duration::from_millis(70));
-            let _ = SendInput(ups.len() as u32, ups.as_ptr(), event_size);
-            if sent != downs.len() {
+            let released = SendInput(ups.len() as u32, ups.as_ptr(), event_size) as usize;
+            if sent != downs.len() || released != ups.len() {
                 return Err("Windows 未能完整发送快捷键，请尝试以管理员身份重启。".into());
             }
             Ok(())
@@ -638,6 +642,54 @@ mod windows {
     }
 
     impl Process {
+        fn accepts_panel_input(&self, host: HWND, store: &crate::settings::Store) -> bool {
+            let foreground = unsafe { GetForegroundWindow() };
+            if foreground.is_null() {
+                return false;
+            }
+            if foreground == host {
+                return true;
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(foreground, &mut pid) };
+            pid == self.pid
+                || store.game_executable(self.id).is_some_and(|game| {
+                    process_image(pid)
+                        .is_some_and(|path| path.as_os_str().eq_ignore_ascii_case(game.as_os_str()))
+                })
+        }
+
+        fn send_panel_key(
+            &self,
+            host: HWND,
+            store: &crate::settings::Store,
+            chord: Chord,
+            button: Option<&IUIAutomationElement>,
+        ) -> Result<(), String> {
+            if store
+                .hotkey_bindings_for(self.id)
+                .iter()
+                .any(|binding| parse_chord(&binding.shortcut) == Some(chord))
+            {
+                return Err("原快捷键与自定义热键冲突，请先更改绑定。".into());
+            }
+            // A UIA value write can focus the trainer's text box. Move off it before
+            // sending a numeric hotkey so the key cannot change the just-written value.
+            let foreground = unsafe { GetForegroundWindow() };
+            let mut foreground_pid = 0;
+            unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
+            if foreground_pid == self.pid {
+                if let Some(button) = button {
+                    unsafe { button.SetFocus() }
+                        .map_err(|_| "无法将焦点移出原修改器的数值输入框。")?;
+                }
+            }
+            if !self.accepts_panel_input(host, store) {
+                return Err("请先切回 TrainerDock，再执行这项功能。".into());
+            }
+            synthesize_chord(chord, false)
+        }
+
         fn attachment(&self, hwnd: HWND) -> Attachment {
             if hwnd.is_null() {
                 return Attachment::Unattached;
@@ -651,22 +703,46 @@ mod windows {
                     Attachment::Connected(pid)
                 }
                 Ok(controls::ProcessIdProbe::MissingLabel)
-                    if self.started_at.elapsed() >= Duration::from_millis(1500)
-                        && controls::read(hwnd, self.pid)
-                            .ok()
-                            .is_some_and(|rows| rows.is_empty()) =>
+                    if self.started_at.elapsed() >= Duration::from_millis(1500) =>
                 {
-                    Attachment::ClassicWindow
+                    Attachment::MissingLabel
                 }
                 _ => Attachment::Unattached,
             }
         }
 
-        fn is_operable(&self, hwnd: HWND) -> bool {
-            matches!(
-                self.attachment(hwnd),
-                Attachment::Connected(_) | Attachment::ClassicWindow
-            )
+        fn game_connection(
+            &self,
+            hwnd: HWND,
+            store: &crate::settings::Store,
+        ) -> (GameConnection, bool) {
+            let attachment = self.attachment(hwnd);
+            if let Attachment::Connected(pid) = attachment {
+                if let Some(path) = process_image(pid) {
+                    store.remember_game_executable(self.id, path);
+                }
+                return (GameConnection::Connected, true);
+            }
+            let known_exe = store.game_executable(self.id);
+            let known_running = known_exe.as_deref().is_some_and(game_image_is_running);
+            match attachment {
+                Attachment::MissingLabel if known_running => (GameConnection::Connected, true),
+                // Classic windows without native controls already support the shortcut panel.
+                Attachment::MissingLabel
+                    if known_exe.is_none()
+                        && controls::read(hwnd, self.pid).is_ok_and(|rows| rows.is_empty()) =>
+                {
+                    (GameConnection::Connected, false)
+                }
+                Attachment::Unattached if known_running => {
+                    (GameConnection::WaitingForTrainer, false)
+                }
+                _ => (GameConnection::WaitingForGame, false),
+            }
+        }
+
+        fn is_operable(&self, hwnd: HWND, store: &crate::settings::Store) -> bool {
+            self.game_connection(hwnd, store).0 == GameConnection::Connected
         }
 
         fn is_running(&self) -> bool {
@@ -677,6 +753,7 @@ mod windows {
             let mut windows = TrainerWindows {
                 pid: self.pid,
                 main: std::ptr::null_mut(),
+                main_rank: (false, false),
                 visible: Vec::new(),
             };
             if self.is_running() {
@@ -720,30 +797,7 @@ mod windows {
                 return None;
             }
             let windows = self.windows();
-            let known_exe = store.game_executable(self.id);
-            let known_running = known_exe
-                .as_ref()
-                .is_some_and(|path| game_image_is_running(path));
-            let attachment = self.attachment(windows.main);
-            let game_connection = match attachment {
-                Attachment::Connected(pid) => {
-                    if let Some(path) = process_image(pid) {
-                        store.remember_game_executable(self.id, path);
-                    }
-                    GameConnection::Connected
-                }
-                Attachment::ClassicWindow => {
-                    if known_exe.is_some() && !known_running {
-                        GameConnection::WaitingForGame
-                    } else {
-                        GameConnection::Connected
-                    }
-                }
-                Attachment::Unattached if known_running => GameConnection::WaitingForTrainer,
-                Attachment::Unattached => GameConnection::WaitingForGame,
-            };
-            let confirmed_live_game = matches!(attachment, Attachment::Connected(_))
-                || (matches!(attachment, Attachment::ClassicWindow) && known_running);
+            let (game_connection, confirmed_live_game) = self.game_connection(windows.main, store);
             if let Ok(mut life) = self.lifecycle.lock() {
                 if confirmed_live_game {
                     life.was_connected = true;
@@ -790,11 +844,23 @@ mod windows {
                 if visible {
                     windows.visible.push(hwnd);
                 }
-                if windows.main.is_null()
-                    && GetWindow(hwnd, GW_OWNER).is_null()
-                    && (visible || GetWindowTextLengthW(hwnd) > 0)
+                let titled = GetWindowTextLengthW(hwnd) > 0;
+                let owner = GetWindow(hwnd, GW_OWNER);
+                let rank = (titled, owner.is_null());
+                // A hidden owner can be a framework window for a trainer without a taskbar entry.
+                let replaces_main = windows.main.is_null()
+                    || (owner == windows.main && IsWindowVisible(owner) == 0)
+                    || (rank > windows.main_rank
+                        && (visible || GetWindow(windows.main, GW_OWNER) != hwnd));
+                let mut rect = RECT::default();
+                if (titled || visible && owner.is_null())
+                    && replaces_main
+                    && GetWindowRect(hwnd, &mut rect) != 0
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
                 {
                     windows.main = hwnd;
+                    windows.main_rank = rank;
                 }
             }
         }
@@ -992,6 +1058,8 @@ mod windows {
 
         pub fn apply_control(
             &self,
+            host: &tauri::WebviewWindow,
+            store: &crate::settings::Store,
             id: u64,
             key: &str,
             label: &str,
@@ -1007,14 +1075,24 @@ mod windows {
             if hwnd.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if !process.is_operable(hwnd) {
+            if !process.is_operable(hwnd, store) {
                 return Err("等待游戏启动并连接修改器。".into());
             }
-            controls::apply(hwnd, process.pid, key, label, checked, value)
+            let host = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
+            if !process.accepts_panel_input(host, store) {
+                return Err("请切回 TrainerDock 或关联游戏，再执行这项功能。".into());
+            }
+            let shortcut = parse_chord(key).map(|chord| {
+                move |button: &IUIAutomationElement| {
+                    process.send_panel_key(host, store, chord, Some(button))
+                }
+            });
+            controls::apply(hwnd, process.pid, key, label, checked, value, shortcut)
         }
 
         pub fn trigger_bound_control(
             &self,
+            store: &crate::settings::Store,
             id: u64,
             key: &str,
             label: &str,
@@ -1030,7 +1108,7 @@ mod windows {
             if hwnd.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if !process.is_operable(hwnd) {
+            if !process.is_operable(hwnd, store) {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             match controls::toggle_or_trigger(hwnd, process.pid, key, label) {
@@ -1085,6 +1163,7 @@ mod windows {
         pub fn trigger(
             &self,
             host: &tauri::WebviewWindow,
+            store: &crate::settings::Store,
             id: u64,
             key: &str,
         ) -> Result<(), String> {
@@ -1100,25 +1179,16 @@ mod windows {
                 .iter()
                 .find(|shortcut| shortcut.key == key)
                 .and_then(|shortcut| parse_chord(&shortcut.key))
-                .or_else(|| parse_chord(key))
                 .ok_or("这个快捷键尚未适配。")?;
             let windows = process.windows();
             if windows.main.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if !process.is_operable(windows.main) {
+            if !process.is_operable(windows.main, store) {
                 return Err("等待游戏启动并连接修改器。".into());
             }
-            let host_hwnd = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
-            unsafe {
-                if GetForegroundWindow() != host_hwnd {
-                    return Err("请先切回 TrainerDock，再触发快捷键。".into());
-                }
-                if !windows.visible.is_empty() {
-                    return Err("请先将原窗口转入后台，再从控制面板触发。".into());
-                }
-            }
-            synthesize_chord(chord, false)
+            let host = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
+            process.send_panel_key(host, store, chord, None)
         }
     }
 }
@@ -1165,7 +1235,13 @@ impl Panel {
     pub fn set_background(&self, _: u64, _: bool) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
-    pub fn trigger_bound_control(&self, _: u64, _: &str, _: &str) -> Result<ControlResult, String> {
+    pub fn trigger_bound_control(
+        &self,
+        _: &crate::settings::Store,
+        _: u64,
+        _: &str,
+        _: &str,
+    ) -> Result<ControlResult, String> {
         Err("控制面板适用于 Windows。".into())
     }
     pub fn restore_on_exit(&self) {}
@@ -1175,7 +1251,13 @@ impl Panel {
     pub fn stop(&self, _: u64, _: &str, _: &str) -> Result<bool, String> {
         Ok(false)
     }
-    pub fn trigger(&self, _: &tauri::WebviewWindow, _: u64, _: &str) -> Result<(), String> {
+    pub fn trigger(
+        &self,
+        _: &tauri::WebviewWindow,
+        _: &crate::settings::Store,
+        _: u64,
+        _: &str,
+    ) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
 }
