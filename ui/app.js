@@ -449,7 +449,7 @@ function confirmDialog(title, message, okLabel = "确定", danger = false, cance
 function openHelp() {
   const rows = [
     ["聚焦搜索", "Ctrl K"], ["折叠侧边栏", "Ctrl B"], ["切换明暗主题", "Ctrl Shift L"],
-    ["切换到第 1-5 页", "Ctrl 1~5"], ["刷新目录", "F5"], ["快捷键帮助", "F1"], ["关闭抽屉/弹窗", "Esc"], ["卡片更多操作", "右键"]
+    ["切换到第 1-5 页（主键盘）", "Ctrl 1~5"], ["刷新目录", "F5"], ["快捷键帮助", "F1"], ["关闭抽屉/弹窗", "Esc"], ["卡片更多操作", "右键"]
   ];
   openModal({
     title: "快捷键与帮助",
@@ -1811,6 +1811,17 @@ function saveTrainerPresets() {
   } catch {}
 }
 
+let pendingPanelActions = 0;
+
+async function invokePanelAction(command, args) {
+  pendingPanelActions++;
+  try {
+    return await invoke(command, args);
+  } finally {
+    pendingPanelActions--;
+  }
+}
+
 async function applyPresetControls(current, preset, silent = false) {
   const id = current.trainer.id;
   let applied = 0;
@@ -1819,7 +1830,7 @@ async function applyPresetControls(current, preset, silent = false) {
       const payload = { id, key: item.key, label: item.label };
       if (item.checked !== undefined && item.checked !== null) payload.checked = item.checked;
       if (item.value !== undefined && item.value !== null) payload.value = item.value;
-      await invoke("apply_trainer_panel_control", payload);
+      await invokePanelAction("apply_trainer_panel_control", payload);
       applied++;
     } catch {}
   }
@@ -2031,7 +2042,7 @@ function trainerPanelTab(current, file) {
       const keyButton = kbdNode.querySelector(".panel-key-action");
       if (keyButton) keyButton.disabled = true;
       try {
-        await invoke("trigger_trainer_panel_shortcut", { id: trainer.id, key });
+        await invokePanelAction("trigger_trainer_panel_shortcut", { id: trainer.id, key });
         feedback.show("已发送 " + key + "。");
       } catch (error) {
         feedback.show(String(error), true);
@@ -2216,7 +2227,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     const keyButton = kbdNode.querySelector(".panel-key-action");
     if (keyButton) keyButton.disabled = true;
     try {
-      const result = await invoke("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
+      const result = await invokePanelAction("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
       const active = current.panel?.session;
       if (selection !== current || !active || active.rootId !== session.rootId || active.key !== session.key) return;
       if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
@@ -2769,6 +2780,11 @@ async function showAppUpdate() {
 
 document.addEventListener("keydown", (event) => {
   const key = event.key.toLowerCase();
+  // Windows also delivers the trainer's shortcut to the foreground WebView.
+  if (pendingPanelActions && (event.ctrlKey || event.altKey || event.metaKey || /^F\d+$/.test(event.key))) {
+    event.preventDefault();
+    return;
+  }
   if (event.key === "Tab" && $("modal-backdrop").classList.contains("open")) {
     const modal = $("modal");
     const buttons = [...modal.querySelectorAll("button:not(:disabled):not([hidden]), input:not(:disabled):not([hidden])")];
@@ -2803,9 +2819,9 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     setTheme(!document.body.classList.contains("theme-light"));
   }
-  if (event.ctrlKey && /^[1-5]$/.test(event.key)) {
+  if (event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey && /^Digit[1-5]$/.test(event.code)) {
     event.preventDefault();
-    switchView(tabOrder[Number(event.key) - 1]);
+    switchView(tabOrder[Number(event.code.slice(-1)) - 1]);
   }
   if (event.key === "F1" && !activePanelSession && !selection?.panel?.session) {
     event.preventDefault();
