@@ -294,3 +294,38 @@ pub(super) fn apply(
     }
     Ok(result)
 }
+
+pub(super) fn toggle_or_trigger(
+    hwnd: *mut std::ffi::c_void,
+    pid: u32,
+    key: &str,
+    label: &str,
+) -> std::result::Result<ControlResult, String> {
+    let _apartment = Apartment::enter().map_err(|_| "无法连接修改器控件。")?;
+    let list = rows(hwnd, pid).map_err(|_| "暂时无法读取修改器控件。")?;
+    let mut matches = list
+        .into_iter()
+        .filter(|row| row.key == key && row.label == label);
+    let row = matches.next().ok_or("找不到对应的修改器功能。")?;
+    if matches.next().is_some() || !row.enabled {
+        return Err("该功能当前无法操作。".into());
+    }
+    let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
+    unsafe {
+        toggle.Toggle().map_err(|_| "原修改器未能操作该功能。")?;
+        let checked = if row.number.is_none() || row.adjustable {
+            toggle
+                .CurrentToggleState()
+                .ok()
+                .filter(|state| *state != ToggleState_Indeterminate)
+                .map(|state| state == ToggleState_On)
+        } else {
+            None
+        };
+        let value = row
+            .number
+            .and_then(|number| number.CurrentValue().ok())
+            .map(|v| v.to_string());
+        Ok(ControlResult { checked, value })
+    }
+}

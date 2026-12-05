@@ -2,6 +2,7 @@
 
 mod catalog;
 mod download;
+mod hotkeys;
 mod library;
 mod panel;
 mod scanner;
@@ -487,15 +488,26 @@ async fn launch_trainer(
                 }
             }
         };
-        let app = app.clone();
+        let app_for_start = app.clone();
         let matched_profile =
             profile.filter(|profile| profile.version_key == key && profile.matches_file(&file));
         let shortcuts = panel::shortcuts(panel_options, matched_profile.or(profile));
         blocking(move || {
-            app.state::<panel::Panel>()
-                .start(&file, root_id, id, key, shortcuts)
+            app_for_start.state::<panel::Panel>().start(
+                &app_for_start,
+                &file,
+                root_id,
+                id,
+                key,
+                shortcuts,
+            )
         })
         .await?;
+        let bindings = state.hotkey_bindings_for(id);
+        app.state::<hotkeys::GlobalHotkeys>()
+            .sync(&app, Some(id), &bindings);
+        #[cfg(windows)]
+        tray::refresh(&app, Some((file_name(&file), true)));
     } else if config.options.run_as_admin && !system::is_elevated() {
         let target = file.clone();
         blocking(move || system::launch_elevated(&target)).await?;
@@ -550,7 +562,87 @@ async fn set_trainer_panel_background(
     background: bool,
     app: AppHandle,
 ) -> Result<(), String> {
-    blocking(move || app.state::<panel::Panel>().set_background(id, background)).await
+    let app_for_bg = app.clone();
+    blocking(move || {
+        app_for_bg
+            .state::<panel::Panel>()
+            .set_background(id, background)
+    })
+    .await?;
+    #[cfg(windows)]
+    tray::refresh(&app, Some((format!("#{id}"), background)));
+    Ok(())
+}
+
+#[tauri::command]
+async fn active_panel_session(app: AppHandle) -> Result<Option<panel::ActiveSession>, String> {
+    if !cfg!(windows) {
+        return Ok(None);
+    }
+    blocking(move || {
+        app.state::<panel::Panel>()
+            .active_session(app.state::<Store>().inner())
+    })
+    .await
+}
+
+#[tauri::command]
+fn set_hotkey_binding(
+    id: u64,
+    key: String,
+    label: String,
+    shortcut: Option<String>,
+    app: AppHandle,
+    state: State<'_, Store>,
+) -> Result<Preferences, String> {
+    let canonical = match shortcut.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(hotkeys::parse_global_shortcut(raw)?.2),
+        None => None,
+    };
+    let updated = state.set_hotkey_binding(id, key, label, canonical)?;
+    if let Ok(Some(active)) = app.state::<panel::Panel>().active_session(state.inner()) {
+        if active.id == id {
+            app.state::<hotkeys::GlobalHotkeys>()
+                .sync(&app, Some(id), &updated);
+        }
+    }
+    state.preferences()
+}
+
+#[tauri::command]
+async fn choose_game_executable(
+    id: u64,
+    reset: bool,
+    app: AppHandle,
+    state: State<'_, Store>,
+) -> Result<Preferences, String> {
+    if reset {
+        state.set_game_executable(id, None)?;
+    } else if let Some(picked) = app
+        .dialog()
+        .file()
+        .set_title("选择本机游戏主程序 (.exe)")
+        .add_filter("Windows 可执行文件", &["exe"])
+        .blocking_pick_file()
+    {
+        let path = picked.into_path().map_err(download::disk_error)?;
+        if !path.is_file() || !has_ext(&path, "exe") {
+            return Err("请选择有效的 .exe 游戏程序。".into());
+        }
+        state.set_game_executable(id, Some(path))?;
+    }
+    state.preferences()
+}
+
+#[tauri::command]
+fn launch_game(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
+    let exe = state
+        .game_executable(id)
+        .filter(|path| path.is_file() && has_ext(path, "exe"))
+        .ok_or("尚未记录该游戏的程序位置，可点击「关联游戏程序」手动指定。")?;
+    app.opener()
+        .open_path(exe.to_string_lossy(), None::<&str>)
+        .map_err(|_| "无法启动游戏程序。".into())
 }
 
 #[tauri::command]
@@ -604,8 +696,17 @@ async fn stop_trainer(
     if !has_ext(&file, "exe") {
         return Err("此版本没有可停止的 EXE 修改器。".into());
     }
+    let app_for_stop = app.clone();
     blocking(move || {
-        if app.state::<panel::Panel>().stop(id, &root_id, &key)? {
+        if app_for_stop
+            .state::<panel::Panel>()
+            .stop(id, &root_id, &key)?
+        {
+            app_for_stop
+                .state::<hotkeys::GlobalHotkeys>()
+                .sync(&app_for_stop, None, &[]);
+            #[cfg(windows)]
+            tray::refresh(&app_for_stop, None);
             return Ok(());
         }
         system::stop_file(&file)
@@ -702,6 +803,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Transfers::default())
         .manage(CachedOptions::default())
+        .manage(hotkeys::GlobalHotkeys::default())
         .manage(panel::Panel::default())
         .setup(|app| {
             let legacy_data_dir = app.path().app_local_data_dir()?;
@@ -732,8 +834,12 @@ fn main() {
             tray::hide_to_tray,
             set_window_appearance,
             trainer_panel,
+            active_panel_session,
             set_trainer_panel_background,
             trigger_trainer_panel_shortcut,
+            set_hotkey_binding,
+            choose_game_executable,
+            launch_game,
             restart_elevated,
             #[cfg(windows)]
             trainer_panel_controls,
@@ -772,6 +878,7 @@ fn main() {
         .expect("start TrainerDock")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<hotkeys::GlobalHotkeys>().shutdown();
                 app.state::<panel::Panel>().restore_on_exit();
             }
         });

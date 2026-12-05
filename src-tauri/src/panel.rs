@@ -252,9 +252,20 @@ pub struct Session {
     shortcuts: Vec<Shortcut>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum GameConnection {
+pub struct ActiveSession {
+    pub id: u64,
+    pub root_id: String,
+    pub key: String,
+    pub ready: bool,
+    pub game_connection: GameConnection,
+    pub background: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GameConnection {
     WaitingForGame,
     WaitingForTrainer,
     Connected,
@@ -317,6 +328,12 @@ mod windows {
         },
     };
 
+    #[derive(Default)]
+    struct Lifecycle {
+        was_connected: bool,
+        disconnected_at: Option<std::time::Instant>,
+    }
+
     struct Process {
         handle: OwnedHandle,
         pid: u32,
@@ -325,6 +342,7 @@ mod windows {
         root_id: String,
         shortcuts: Vec<Shortcut>,
         background: Mutex<Background>,
+        lifecycle: Mutex<Lifecycle>,
     }
 
     struct Background {
@@ -471,6 +489,79 @@ mod windows {
                 }
             }
         }
+
+        fn terminate(&self) -> bool {
+            let hwnd = self.windows().main;
+            if !hwnd.is_null() && unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0 {
+                unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 1500) };
+            }
+            if self.is_running() {
+                unsafe {
+                    let handle = self.handle.as_raw_handle();
+                    if TerminateProcess(handle, 1) != 0 {
+                        WaitForSingleObject(handle, 2000);
+                    }
+                }
+            }
+            !self.is_running()
+        }
+
+        fn evaluate(&self, store: &crate::settings::Store) -> Option<ActiveSession> {
+            if !self.is_running() {
+                return None;
+            }
+            let windows = self.windows();
+            let game_connection = if let Some(pid) = self.attached_game(windows.main) {
+                if let Some(path) = process_image(pid) {
+                    store.remember_game_executable(self.id, path);
+                }
+                GameConnection::Connected
+            } else if store
+                .game_executable(self.id)
+                .is_some_and(|path| game_image_is_running(&path))
+            {
+                GameConnection::WaitingForTrainer
+            } else {
+                GameConnection::WaitingForGame
+            };
+            if let Ok(mut life) = self.lifecycle.lock() {
+                match game_connection {
+                    GameConnection::Connected => {
+                        life.was_connected = true;
+                        life.disconnected_at = None;
+                    }
+                    GameConnection::WaitingForGame if life.was_connected => {
+                        let auto_stop = store
+                            .settings()
+                            .map(|s| s.options.auto_stop_trainer)
+                            .unwrap_or(true);
+                        if auto_stop {
+                            let since = *life
+                                .disconnected_at
+                                .get_or_insert_with(std::time::Instant::now);
+                            if since.elapsed() >= Duration::from_secs(12) {
+                                drop(life);
+                                self.terminate();
+                                return None;
+                            }
+                        } else {
+                            life.disconnected_at = None;
+                        }
+                    }
+                    _ => {
+                        life.disconnected_at = None;
+                    }
+                }
+            }
+            Some(ActiveSession {
+                id: self.id,
+                root_id: self.root_id.clone(),
+                key: self.key.clone(),
+                ready: !windows.main.is_null(),
+                game_connection,
+                background: windows.visible.is_empty(),
+            })
+        }
     }
 
     unsafe extern "system" fn find_window(hwnd: HWND, param: LPARAM) -> i32 {
@@ -513,6 +604,7 @@ mod windows {
 
         pub fn start(
             &self,
+            app: &tauri::AppHandle,
             file: &Path,
             root_id: String,
             id: u64,
@@ -571,14 +663,30 @@ mod windows {
                     enabled: true,
                     hidden: Vec::new(),
                 }),
+                lifecycle: Mutex::new(Lifecycle::default()),
             });
             let watched = Arc::downgrade(&process);
+            let watcher_app = app.clone();
             if let Err(error) = std::thread::Builder::new().spawn(move || {
+                use tauri::Manager;
+                let mut tick = 0u32;
                 while let Some(process) = watched.upgrade().filter(|process| process.is_running()) {
                     process.hide_windows();
+                    tick = tick.wrapping_add(1);
+                    if tick % 50 == 0 {
+                        let store = watcher_app.state::<crate::settings::Store>();
+                        if process.evaluate(&store).is_none() {
+                            drop(process);
+                            break;
+                        }
+                    }
                     drop(process);
                     std::thread::sleep(Duration::from_millis(60));
                 }
+                watcher_app
+                    .state::<crate::hotkeys::GlobalHotkeys>()
+                    .sync(&watcher_app, None, &[]);
+                crate::tray::refresh(&watcher_app, None);
             }) {
                 *active = Some(process);
                 return Err(format!(
@@ -589,39 +697,42 @@ mod windows {
             Ok(())
         }
 
+        pub fn active_session(
+            &self,
+            store: &crate::settings::Store,
+        ) -> Result<Option<ActiveSession>, String> {
+            let mut active = self.active()?;
+            let Some(process) = active.clone() else {
+                return Ok(None);
+            };
+            let evaluated = process.evaluate(store);
+            if evaluated.is_none() {
+                *active = None;
+            }
+            Ok(evaluated)
+        }
+
         pub fn session(
             &self,
             id: u64,
             store: &crate::settings::Store,
         ) -> Result<Option<Session>, String> {
-            let active = self.active()?;
-            Ok(active
-                .as_ref()
-                .filter(|process| process.id == id)
-                .map(|process| {
-                    let windows = process.windows();
-                    let game_connection = if let Some(pid) = process.attached_game(windows.main) {
-                        if let Some(path) = process_image(pid) {
-                            store.remember_game_executable(id, path);
-                        }
-                        GameConnection::Connected
-                    } else if store
-                        .game_executable(id)
-                        .is_some_and(|path| game_image_is_running(&path))
-                    {
-                        GameConnection::WaitingForTrainer
-                    } else {
-                        GameConnection::WaitingForGame
-                    };
-                    Session {
-                        root_id: process.root_id.clone(),
-                        key: process.key.clone(),
-                        ready: !windows.main.is_null(),
-                        game_connection,
-                        background: windows.visible.is_empty(),
-                        shortcuts: process.shortcuts.clone(),
-                    }
-                }))
+            let mut active = self.active()?;
+            let Some(process) = active.as_ref().filter(|process| process.id == id).cloned() else {
+                return Ok(None);
+            };
+            let Some(summary) = process.evaluate(store) else {
+                *active = None;
+                return Ok(None);
+            };
+            Ok(Some(Session {
+                root_id: summary.root_id,
+                key: summary.key,
+                ready: summary.ready,
+                game_connection: summary.game_connection,
+                background: summary.background,
+                shortcuts: process.shortcuts.clone(),
+            }))
         }
 
         pub fn set_background(&self, id: u64, background: bool) -> Result<(), String> {
@@ -685,6 +796,27 @@ mod windows {
             controls::apply(hwnd, process.pid, key, label, checked, value)
         }
 
+        pub fn trigger_bound_control(
+            &self,
+            id: u64,
+            key: &str,
+            label: &str,
+        ) -> Result<ControlResult, String> {
+            let active = self.active()?;
+            let process = active
+                .as_ref()
+                .filter(|process| process.id == id)
+                .ok_or("修改器已退出。")?;
+            let hwnd = process.windows().main;
+            if hwnd.is_null() {
+                return Err("还未找到修改器窗口。".into());
+            }
+            if process.attached_game(hwnd).is_none() {
+                return Err("等待游戏启动并连接修改器。".into());
+            }
+            controls::toggle_or_trigger(hwnd, process.pid, key, label)
+        }
+
         pub fn restore_on_exit(&self) {
             let id = self
                 .active()
@@ -695,27 +827,30 @@ mod windows {
             }
         }
 
-        pub fn stop(&self, id: u64, root_id: &str, key: &str) -> Result<bool, String> {
-            let active = self.active()?;
-            let Some(process) = active.as_ref().filter(|process| {
-                process.id == id && process.root_id == root_id && process.key == key
-            }) else {
+        pub fn stop_active(&self) -> Result<bool, String> {
+            let mut active = self.active()?;
+            let Some(process) = active.take() else {
                 return Ok(false);
             };
-            let hwnd = process.windows().main;
-            if !hwnd.is_null() && unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) } != 0 {
-                unsafe { WaitForSingleObject(process.handle.as_raw_handle(), 1500) };
+            Ok(process.terminate())
+        }
+
+        pub fn stop(&self, id: u64, root_id: &str, key: &str) -> Result<bool, String> {
+            let mut active = self.active()?;
+            let Some(process) = active
+                .as_ref()
+                .filter(|process| {
+                    process.id == id && process.root_id == root_id && process.key == key
+                })
+                .cloned()
+            else {
+                return Ok(false);
+            };
+            let stopped = process.terminate();
+            if stopped {
+                *active = None;
             }
-            if process.is_running() {
-                // Keep the fallback scoped to the process handle returned by CreateProcessW.
-                unsafe {
-                    let handle = process.handle.as_raw_handle();
-                    if TerminateProcess(handle, 1) != 0 {
-                        WaitForSingleObject(handle, 2000);
-                    }
-                }
-            }
-            Ok(!process.is_running())
+            Ok(stopped)
         }
 
         pub fn trigger(
@@ -830,6 +965,7 @@ pub struct Panel;
 impl Panel {
     pub fn start(
         &self,
+        _: &tauri::AppHandle,
         _: &std::path::Path,
         _: String,
         _: u64,
@@ -838,13 +974,25 @@ impl Panel {
     ) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
+    pub fn active_session(
+        &self,
+        _: &crate::settings::Store,
+    ) -> Result<Option<ActiveSession>, String> {
+        Ok(None)
+    }
     pub fn session(&self, _: u64, _: &crate::settings::Store) -> Result<Option<Session>, String> {
         Ok(None)
     }
     pub fn set_background(&self, _: u64, _: bool) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }
+    pub fn trigger_bound_control(&self, _: u64, _: &str, _: &str) -> Result<ControlResult, String> {
+        Err("控制面板适用于 Windows。".into())
+    }
     pub fn restore_on_exit(&self) {}
+    pub fn stop_active(&self) -> Result<bool, String> {
+        Ok(false)
+    }
     pub fn stop(&self, _: u64, _: &str, _: &str) -> Result<bool, String> {
         Ok(false)
     }

@@ -1,15 +1,60 @@
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     App, AppHandle, Manager, WebviewWindow,
 };
 
 const TRAY_ID: &str = "trainerdock-tray";
 
+fn build_menu<M: Manager<tauri::Wry>>(
+    manager: &M,
+    running: Option<(String, bool)>,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let open = MenuItem::with_id(manager, "tray-open", "打开 TrainerDock", true, None::<&str>)?;
+    let quit = MenuItem::with_id(manager, "tray-quit", "退出程序", true, None::<&str>)?;
+    if let Some((title, in_background)) = running {
+        let status = MenuItem::with_id(
+            manager,
+            "tray-status",
+            format!("运行中：{title}"),
+            false,
+            None::<&str>,
+        )?;
+        let toggle = MenuItem::with_id(
+            manager,
+            "tray-toggle-trainer",
+            if in_background {
+                "显示修改器原窗口"
+            } else {
+                "转入后台运行"
+            },
+            true,
+            None::<&str>,
+        )?;
+        let stop = MenuItem::with_id(
+            manager,
+            "tray-stop-trainer",
+            "停止当前修改器",
+            true,
+            None::<&str>,
+        )?;
+        let sep = PredefinedMenuItem::separator(manager)?;
+        Menu::with_items(manager, &[&status, &toggle, &stop, &sep, &open, &quit])
+    } else {
+        Menu::with_items(manager, &[&open, &quit])
+    }
+}
+
+pub fn refresh(app: &AppHandle, running: Option<(String, bool)>) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        if let Ok(menu) = build_menu(app, running) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    }
+}
+
 pub fn setup(app: &App) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "tray-open", "打开 TrainerDock", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "tray-quit", "退出程序", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = build_menu(app, None)?;
     let icon = app.default_window_icon().ok_or(tauri::Error::InvalidIcon(
         std::io::Error::other("缺少应用图标").into(),
     ))?;
@@ -20,6 +65,21 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-open" => restore(app),
+            "tray-toggle-trainer" => {
+                let store = app.state::<crate::settings::Store>();
+                if let Ok(Some(active)) = app.state::<crate::panel::Panel>().active_session(&store)
+                {
+                    let _ = app
+                        .state::<crate::panel::Panel>()
+                        .set_background(active.id, !active.background);
+                }
+            }
+            "tray-stop-trainer" => {
+                let _ = app.state::<crate::panel::Panel>().stop_active();
+                app.state::<crate::hotkeys::GlobalHotkeys>()
+                    .sync(app, None, &[]);
+                refresh(app, None);
+            }
             "tray-quit" => app.exit(0),
             _ => {}
         })

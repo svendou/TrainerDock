@@ -28,6 +28,14 @@ pub enum CloseBehavior {
     Exit,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyBinding {
+    pub key: String,
+    pub label: String,
+    pub shortcut: String,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Options {
@@ -35,6 +43,7 @@ pub struct Options {
     pub auto_extract: bool,
     pub run_as_admin: bool,
     pub notify_updates: bool,
+    pub auto_stop_trainer: bool,
     pub close_behavior: CloseBehavior,
 }
 
@@ -45,6 +54,7 @@ impl Default for Options {
             auto_extract: true,
             run_as_admin: false,
             notify_updates: true,
+            auto_stop_trainer: true,
             close_behavior: CloseBehavior::Ask,
         }
     }
@@ -66,6 +76,8 @@ pub struct Settings {
     previous_directories: Vec<PathBuf>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     game_executables: BTreeMap<u64, PathBuf>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub hotkey_bindings: BTreeMap<u64, Vec<HotkeyBinding>>,
     pub options: Options,
 }
 
@@ -89,6 +101,8 @@ pub struct Preferences {
     download_directory: PathBuf,
     auto_start: bool,
     options: Options,
+    game_executables: BTreeMap<u64, String>,
+    hotkey_bindings: BTreeMap<u64, Vec<HotkeyBinding>>,
     version: &'static str,
 }
 
@@ -207,6 +221,19 @@ impl Store {
             download_directory: self.active_root(settings),
             auto_start: auto_start()?,
             options: settings.options.clone(),
+            game_executables: settings
+                .game_executables
+                .iter()
+                .filter(|(_, path)| path.is_file())
+                .map(|(&id, path)| {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    (id, name)
+                })
+                .collect(),
+            hotkey_bindings: settings.hotkey_bindings.clone(),
             version: env!("CARGO_PKG_VERSION"),
         })
     }
@@ -215,7 +242,6 @@ impl Store {
         Ok(self.access()?.settings.clone())
     }
 
-    #[cfg(windows)]
     pub fn game_executable(&self, id: u64) -> Option<PathBuf> {
         self.access()
             .ok()?
@@ -223,6 +249,49 @@ impl Store {
             .game_executables
             .get(&id)
             .cloned()
+    }
+
+    pub fn set_game_executable(&self, id: u64, path: Option<PathBuf>) -> Result<(), String> {
+        self.modify(|settings| match path {
+            Some(path) => {
+                settings.game_executables.insert(id, path);
+            }
+            None => {
+                settings.game_executables.remove(&id);
+            }
+        })
+    }
+
+    pub fn hotkey_bindings_for(&self, id: u64) -> Vec<HotkeyBinding> {
+        self.access()
+            .ok()
+            .and_then(|rt| rt.settings.hotkey_bindings.get(&id).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn set_hotkey_binding(
+        &self,
+        id: u64,
+        key: String,
+        label: String,
+        shortcut: Option<String>,
+    ) -> Result<Vec<HotkeyBinding>, String> {
+        self.modify(|settings| {
+            let list = settings.hotkey_bindings.entry(id).or_default();
+            list.retain(|item| !(item.key == key && item.label == label));
+            if let Some(shortcut) = shortcut {
+                list.retain(|item| !item.shortcut.eq_ignore_ascii_case(&shortcut));
+                list.push(HotkeyBinding {
+                    key,
+                    label,
+                    shortcut,
+                });
+            }
+            if list.is_empty() {
+                settings.hotkey_bindings.remove(&id);
+            }
+        })?;
+        Ok(self.hotkey_bindings_for(id))
     }
 
     #[cfg(windows)]
