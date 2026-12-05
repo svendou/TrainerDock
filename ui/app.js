@@ -129,6 +129,9 @@ const icons = {
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>',
+  moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
   star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>'
 };
 
@@ -457,7 +460,7 @@ function confirmDialog(title, message, okLabel = "确定", danger = false, cance
 
 function openHelp() {
   const rows = [
-    ["聚焦搜索", "Ctrl K"], ["折叠侧边栏", "Ctrl B"], ["切换明暗主题", "Ctrl Shift L"],
+    ["聚焦搜索", "Ctrl K"], ["快捷指令面板", "Ctrl P"], ["折叠侧边栏", "Ctrl B"], ["切换明暗主题", "Ctrl Shift L"],
     ["切换到第 1-5 页（主键盘）", "Ctrl 1~5"], ["刷新目录", "F5"], ["快捷键帮助", "F1"], ["关闭抽屉/弹窗", "Esc"], ["卡片更多操作", "右键"]
   ];
   openModal({
@@ -620,6 +623,23 @@ function markRecentPlayed(id) {
   try { localStorage.setItem("trainerdock.recentPlayed.v1", JSON.stringify([...recentPlayed])); } catch {}
 }
 
+function pageHeader(title, subtitle, ...rightNodes) {
+  return h("header", "workspace-hero-header",
+    h("div", "workspace-hero-titles",
+      h("h1", "workspace-hero-title", title),
+      subtitle ? h("p", "workspace-hero-sub", subtitle) : null),
+    rightNodes.length ? h("div", "workspace-hero-right", ...rightNodes) : null);
+}
+
+const fallbackGradients = [
+  "linear-gradient(135deg, #1f2937 0%, #111827 100%)",
+  "linear-gradient(135deg, #172554 0%, #0f172a 100%)",
+  "linear-gradient(135deg, #064e3b 0%, #0f172a 100%)",
+  "linear-gradient(135deg, #3b0764 0%, #18181b 100%)",
+  "linear-gradient(135deg, #451a03 0%, #1c1917 100%)",
+  "linear-gradient(135deg, #3f1d2e 0%, #18181b 100%)"
+];
+
 function cover(trainer, ratioClass = "") {
   const wrap = h("div", "cover-wrap " + ratioClass);
   const src = trainer.cover;
@@ -631,7 +651,11 @@ function cover(trainer, ratioClass = "") {
     wrap.append(image);
     return wrap;
   }
-  const art = h("div", "cover-fallback", labelFor(trainer).slice(0, 2));
+  const grad = fallbackGradients[Math.abs(Number(trainer.id) || 0) % fallbackGradients.length];
+  const label = labelFor(trainer);
+  const art = h("div", { class: "cover-fallback", style: "background:" + grad },
+    h("span", "cover-fallback-mark", label.slice(0, 2)),
+    h("span", { class: "cover-fallback-wm", "aria-hidden": "true" }, (trainer.title || label).slice(0, 3).toUpperCase()));
   wrap.append(art);
   if (src) {
     if (!coverCache.has(src)) coverCache.set(src, invoke("cover_image", { url: src }).catch(() => null));
@@ -852,6 +876,32 @@ function trainerRow(trainer) {
   return row;
 }
 
+function renderCatalogSpotlight(featured) {
+  if (!featured) return null;
+  const [statusLabel, statusClass] = statusOf(featured.id);
+  const titleZh = labelFor(featured);
+  const art = cover(featured, "spotlight-cover");
+  const glowSrc = featured.cover ? resolvedCovers.get(featured.cover) : null;
+  return h("article", { class: "catalog-spotlight", onclick: () => openDetails(featured) },
+    glowSrc ? h("img", { class: "catalog-spotlight-glow", src: glowSrc, alt: "", "aria-hidden": "true" }) : null,
+    art,
+    h("div", "catalog-spotlight-body",
+      h("div", "badges-row",
+        h("span", "tag tag-blue", "近期焦点更新"),
+        statusLabel !== "待下载" ? h("span", "tag " + statusClass, statusLabel) : null,
+        (featured.platforms || []).slice(0, 3).map((p) => h("span", "tag tag-neutral", p))),
+      h("div", "catalog-spotlight-titles",
+        h("h2", null, titleZh),
+        titleZh !== featured.title ? h("p", null, featured.title) : null),
+      h("div", "meta-row",
+        featured.gameVersion ? h("span", null, "适用版本 " + featured.gameVersion) : null,
+        featured.updated ? [h("span", "dot"), h("span", null, "更新于 " + featured.updated)] : null,
+        featured.options ? [h("span", "dot"), h("span", null, "共 " + featured.options + " 项修改功能")] : null),
+      h("div", { class: "row-actions", style: "margin-top:4px", onclick: (e) => e.stopPropagation() },
+        quickAction(featured),
+        button("查看功能与详情", () => openDetails(featured), "secondary"))));
+}
+
 function renderCatalog() {
   const section = el("section", "catalog-view");
   const seg = h("div", { class: "seg", role: "group", "aria-label": "目录视图" });
@@ -878,7 +928,16 @@ function renderCatalog() {
     catalogPlatform = val;
     render();
   }, "筛选平台");
-  section.append(h("div", "catalog-toolbar", tabs, platSelect, seg));
+  section.append(
+    pageHeader(
+      catalogQuery ? "搜索「" + catalogQuery + "」" : "发现修改器",
+      catalogQuery ? "来自 FLiNG 官方目录的匹配结果" : "同步 FLiNG 最新发布与更新的单机修改器目录",
+      button("快捷指令", openCommandPalette, "ghost", "zap")),
+    h("div", "catalog-toolbar", tabs, platSelect, seg));
+  if (!catalog.loading && !catalog.error && catalogFilter === "all" && !catalogQuery && catalog.page === 1 && catalogPlatform === "all" && viewMode === "cards" && catalog.trainers.length > 4) {
+    const spotlight = renderCatalogSpotlight(catalog.trainers[0]);
+    if (spotlight) section.append(spotlight);
+  }
   if (!hideInstalledRecommend && catalogFilter === "all" && !catalogQuery && catalog.page === 1) {
     const recIds = [...matches.keys()].filter((id) => !filesByGame[id] && metadata.get(id) && !metadata.get(id).unresolved).slice(0, 4);
     if (recIds.length) {
@@ -933,7 +992,10 @@ function renderCatalog() {
       h("tbody", null, trainers.map(trainerRow)));
     section.append(h("div", "panel-box table-scroll", table));
   } else {
-    section.append(h("div", "cards-grid", trainers.map(trainerCard)));
+    const gridList = (catalogFilter === "all" && !catalogQuery && catalog.page === 1 && catalogPlatform === "all" && trainers.length > 4)
+      ? trainers.slice(1)
+      : trainers;
+    section.append(h("div", "cards-grid", gridList.map(trainerCard)));
   }
   if (catalogFilter === "all" && (catalog.page > 1 || catalog.hasNext)) {
     const previous = button("上一页", () => loadCatalog(catalog.page - 1));
@@ -998,7 +1060,34 @@ async function refreshActiveSession() {
   renderActiveSessionBar();
 }
 
+function renderSidebarLivePod() {
+  const pod = $("sidebar-live-pod");
+  if (!pod) return;
+  const active = activePanelSession;
+  if (!active) {
+    pod.hidden = true;
+    pod.replaceChildren();
+    return;
+  }
+  const trainer = metadata.get(active.id) || { id: active.id, title: "修改器 #" + active.id };
+  const connText = !active.ready ? "正在启动…" : gameConnectionLabel(active);
+  const connected = active.gameConnection === "connected";
+  const btn = h("button", {
+    class: "sidebar-live-btn" + (connected ? " is-connected" : ""),
+    type: "button",
+    title: labelFor(trainer) + " · " + connText + "（点击打开控制面板）",
+    onclick: () => openDetails(trainer, null, "panel")
+  },
+    h("span", "sidebar-live-dot"),
+    h("span", "sidebar-live-body",
+      h("strong", null, labelFor(trainer)),
+      h("small", null, connText)));
+  pod.replaceChildren(btn);
+  pod.hidden = false;
+}
+
 function renderActiveSessionBar() {
+  renderSidebarLivePod();
   const bar = $("active-session-bar");
   if (!bar) return;
   const active = activePanelSession;
@@ -1318,8 +1407,14 @@ function renderLibrary() {
     libraryFilter = key;
     render();
   });
-  section.append(h("div", "workspace-toolbar", tabs, h("div", "row-actions",
-    seg, button("打开下载目录", () => invoke("open_downloads"), "ghost", "folder"), check, scan)));
+  const kpiChips = h("div", "kpi-pill-row",
+    h("span", "kpi-pill", "已下载 ", h("b", null, String(owned))),
+    updates.size ? h("span", "kpi-pill warn", "待更新 ", h("b", null, String(updates.size))) : null,
+    matches.size ? h("span", "kpi-pill", "本机匹配 ", h("b", null, String(matches.size))) : null);
+  section.append(
+    pageHeader("我的修改器库", "管理本机已下载版本、扫描 Steam / Xbox / Epic 游戏并一键启动", kpiChips),
+    h("div", "workspace-toolbar", tabs, h("div", "row-actions",
+      seg, button("打开下载目录", () => invoke("open_downloads"), "ghost", "folder"), check, scan)));
   if (localError) section.append(empty(localError, button("重试", async () => { await refreshLibrary(); render(); }, "primary")));
   const filterInput = $("global-search").value.trim();
   if (libraryFilter === "all" && !filterInput) {
@@ -1475,7 +1570,7 @@ function downloadItem(task) {
     if (file) actions.append(launchButton(trainer, file));
     actions.append(button("详情", () => openDetails(trainer), "ghost"));
   }
-  const thumb = h("div", "dl-thumb", labelFor(trainer).slice(0, 2));
+  const thumb = cover(trainer, "dl-thumb");
   return h("div", { class: "dl-item", "data-dl-id": String(trainer.id) }, thumb,
     h("div", "dl-main",
       h("div", "dl-title", labelFor(trainer), h("span", { class: "tag " + ({ done: "tag-green", failed: "tag-red", active: "tag-blue", queued: "tag-neutral", cancelled: "tag-neutral" }[task.status]) }, { queued: "排队", active: "下载中", done: "完成", failed: "失败", cancelled: "已取消" }[task.status])),
@@ -1489,12 +1584,15 @@ function renderDownloads() {
   const tasks = [...transfers.values()].reverse();
   const live = tasks.filter((task) => task.status === "active" || task.status === "queued");
   const finished = tasks.filter((task) => !live.includes(task));
-  section.append(h("div", "workspace-toolbar", h("div", "row-actions",
-    finished.length ? button("清除已结束", () => {
-      for (const [id, task] of transfers) if (task.status !== "active" && task.status !== "queued") transfers.delete(id);
-      render();
-    }, "ghost") : null,
-    button("打开下载目录", () => invoke("open_downloads"), "secondary", "folder"))));
+  section.append(pageHeader(
+    "传输队列",
+    "查看实时下载进度与历史已保存的安装包",
+    h("div", "row-actions",
+      finished.length ? button("清除已结束", () => {
+        for (const [id, task] of transfers) if (task.status !== "active" && task.status !== "queued") transfers.delete(id);
+        render();
+      }, "ghost") : null,
+      button("打开下载目录", () => invoke("open_downloads"), "secondary", "folder"))));
   const speed = live.filter((task) => task.status === "active").reduce((sum, task) => sum + task.speed, 0);
   if (!tasks.length) {
     section.append(empty("当前没有下载任务", button("去发现页", () => switchView("catalog"), "primary")));
@@ -1534,6 +1632,7 @@ async function refreshSecurity() {
 
 function renderSecurity() {
   const section = h("section", { "aria-label": pages.security[0] });
+  section.append(pageHeader("安全与防误报中心", "配置 Windows Defender 排除目录、校验文件 SHA-256 并找回被误删的修改器"));
   const dir = prefs?.downloadDirectory || defender?.directory || "";
   const d = defender?.directory === dir ? defender : null;
   const excluded = d?.excluded;
@@ -1642,42 +1741,100 @@ async function changeDownloadDirectory(reset = false) {
   if (view !== "security") render();
 }
 
+const accentOptions = [
+  ["titanium", "钛白", "#ededed"],
+  ["emerald", "翡翠", "#10b981"],
+  ["cyber", "电光蓝", "#38bdf8"],
+  ["amber", "琥珀金", "#f59e0b"]
+];
+
+let currentAccent = "titanium";
+try {
+  const savedAccent = localStorage.getItem("trainerdock.accent");
+  if (accentOptions.some(([k]) => k === savedAccent)) currentAccent = savedAccent;
+} catch {}
+
+function applyAccent(accent) {
+  currentAccent = accentOptions.some(([k]) => k === accent) ? accent : "titanium";
+  document.body.dataset.accent = currentAccent;
+  try { localStorage.setItem("trainerdock.accent", currentAccent); } catch {}
+}
+
 function renderSettings() {
   const section = h("section", { "aria-label": pages.settings[0] });
+  section.append(pageHeader("应用设置", "自定义外观主题、启动自动化行为与网络代理连接"));
   if (!prefs) {
     section.append(empty("正在读取设置…", button("重试", loadSettings, "primary")));
     return section;
   }
   const options = prefs.options;
+  const isLight = document.body.classList.contains("theme-light");
+  const themeSeg = h("div", { class: "seg", role: "group", "aria-label": "界面主题" },
+    [["dark", "暗色", "moon"], ["light", "浅色", "sun"]].map(([val, text, ico]) => {
+      const active = (val === "light") === isLight;
+      return h("button", {
+        class: active ? "active" : "",
+        type: "button",
+        "aria-pressed": String(active),
+        onclick: () => {
+          setTheme(val === "light");
+          render();
+        }
+      }, icon(ico, 13), text);
+    }));
+  const swatchRow = h("div", { class: "accent-swatches", role: "group", "aria-label": "主题点缀色" },
+    accentOptions.map(([key, label, hex]) => {
+      const active = currentAccent === key;
+      return h("button", {
+        class: "accent-swatch" + (active ? " active" : ""),
+        type: "button",
+        "aria-pressed": String(active),
+        onclick: () => {
+          applyAccent(key);
+          render();
+        }
+      }, h("i", { style: "background:" + hex }), label);
+    }));
   const mode = selectControl(prefs.proxyMode, [["system", "系统代理"], ["direct", "直连"], ["custom", "手动代理"]], () => { address.hidden = mode.value !== "custom"; }, "代理模式");
   const address = h("input", { class: "text-input mono", type: "text", placeholder: "http://127.0.0.1:7890", "aria-label": "代理地址", style: "width:210px" });
   address.value = prefs.proxyAddress;
   address.hidden = prefs.proxyMode !== "custom";
   const proxy = () => ({ proxyMode: mode.value, proxyAddress: address.value });
-  const panel = (title, ico, ...rows) => h("div", "panel-box", h("div", "panel-header", h("h3", "panel-title", h("span", "pt-icon", icon(ico)), title)), rows);
+  const panel = (id, title, ico, ...rows) => h("div", { class: "panel-box", id }, h("div", "panel-header", h("h3", "panel-title", h("span", "pt-icon", icon(ico)), title)), rows);
+  const nav = h("nav", { class: "settings-nav", "aria-label": "设置分组" },
+    [["#sec-appearance", "外观与视觉", "sun"], ["#sec-behavior", "运行与自动化", "game"], ["#sec-network", "下载与网络", "download"]].map(([href, text, ico]) =>
+      h("a", {
+        href,
+        onclick: (e) => {
+          e.preventDefault();
+          document.querySelector(href)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }, icon(ico, 14), text)));
   const stack = h("div", "settings-stack",
-    panel("常规", "game",
-      settingsRow("开机启动", null, toggle(prefs.autoStart, "开机启动", async (value) => {
+    panel("sec-appearance", "外观与视觉", "sun",
+      settingsRow("明暗模式", "切换深色沉浸界面或明亮日间界面。", themeSeg),
+      settingsRow("主题点缀色", "自定义主按钮、导航指示条与焦点高亮色彩风格。", swatchRow),
+      settingsRow("关闭窗口时", "选择点击右上角关闭按钮时的默认动作。", selectControl(options.closeBehavior ?? "ask",
+        [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
+        (value) => saveOptions({ closeBehavior: value }), "关闭窗口时"))),
+    panel("sec-behavior", "运行与自动化", "game",
+      settingsRow("开机自动启动", "登录 Windows 后自动在后台准备就绪。", toggle(prefs.autoStart, "开机启动", async (value) => {
         await invoke("set_startup", { enabled: value });
         prefs.autoStart = value;
       })),
-      settingsRow("界面主题", null, selectControl(document.body.classList.contains("theme-light") ? "light" : "dark", [["dark", "暗色"], ["light", "浅色"]], (value) => setTheme(value === "light"), "界面主题")),
-      settingsRow("关闭窗口时", null, selectControl(options.closeBehavior ?? "ask",
-        [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
-        (value) => saveOptions({ closeBehavior: value }), "关闭窗口时")),
       settingsRow("默认以管理员权限运行修改器", "避免游戏以管理员身份运行时系统拦截热键或内存修改。", toggle(Boolean(options.runAsAdmin), "管理员权限运行修改器", (value) => saveOptions({ runAsAdmin: value }))),
       settingsRow("游戏退出后自动关闭修改器", "检测到已连接的游戏退出约 12 秒后，自动停止后台修改器。", toggle(options.autoStopTrainer !== false, "自动关闭修改器", (value) => saveOptions({ autoStopTrainer: value }))),
-      settingsRow("收到更新通知", null, toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
-    panel("下载与网络", "download",
-      settingsRow("下载目录", prefs.downloadDirectory,
+      settingsRow("修改器新版提醒", "当库中已下载的修改器发布新版本时推送通知。", toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
+    panel("sec-network", "下载与网络", "download",
+      settingsRow("下载保存目录", prefs.downloadDirectory,
         button("选择目录", () => changeDownloadDirectory()),
         button("恢复默认", () => changeDownloadDirectory(true), "ghost"),
         button("打开", () => invoke("open_downloads"), "ghost", "folder")),
-      settingsRow("同时下载数", null, selectControl(options.maxConcurrent, [1, 2, 3, 4, 5].map((n) => [n, n + " 个"]), (value) => saveOptions({ maxConcurrent: Number(value) }), "同时下载数")),
-      settingsRow("代理", "用于连接 FLiNG 官网。", mode, address,
+      settingsRow("同时下载任务数", null, selectControl(options.maxConcurrent, [1, 2, 3, 4, 5].map((n) => [n, n + " 个"]), (value) => saveOptions({ maxConcurrent: Number(value) }), "同时下载数")),
+      settingsRow("网络代理", "用于连接 FLiNG 官网与功能翻译服务。", mode, address,
         button("测试连接", async () => { await invoke("test_connection", proxy()); notify("可以连接 FLiNG。", "success"); }),
         button("保存代理", async () => { await invoke("save_settings", proxy()); await loadSettings(); notify("已保存代理设置。", "success"); }, "primary"))));
-  section.append(stack);
+  section.append(h("div", "settings-layout", nav, stack));
   return section;
 }
 
@@ -2736,6 +2893,138 @@ $("modal-backdrop").onclick = (event) => {
   if (event.target === $("modal-backdrop") && !$("modal").querySelector(".modal-close")?.hidden) closeModal();
 };
 $("theme").onclick = () => setTheme(!document.body.classList.contains("theme-light"));
+function openCommandPalette() {
+  let activeIdx = 0;
+  const input = h("input", {
+    class: "cmd-palette-input",
+    type: "text",
+    placeholder: "输入游戏名称、已下载修改器或系统指令…",
+    "aria-label": "快捷指令搜索"
+  });
+  const listEl = h("div", { class: "cmd-palette-list", role: "listbox" });
+  const buildCommands = (q) => {
+    const items = [];
+    const ownedIds = Object.keys(filesByGame).map(Number);
+    for (const id of ownedIds) {
+      const trainer = metadata.get(id);
+      if (!trainer || !matchesLocalFilter(trainer, q)) continue;
+      const runningNow = trainerRunning(id);
+      const file = preferredFile(id);
+      items.push({
+        badge: runningNow ? "运行中" : "已下载",
+        badgeClass: "tag-green",
+        title: labelFor(trainer),
+        sub: runningNow ? "打开控制面板" : "进入详情或立即启动",
+        run: () => {
+          closeModal();
+          if (runningNow) void openDetails(trainer, null, "panel");
+          else if (file && /\.exe$/i.test(file.name)) void launchFile(trainer, file);
+          else void openDetails(trainer);
+        }
+      });
+    }
+    for (const trainer of catalog.trainers) {
+      if (filesByGame[trainer.id] || !matchesLocalFilter(trainer, q)) continue;
+      items.push({
+        badge: "目录",
+        badgeClass: "tag-neutral",
+        title: labelFor(trainer),
+        sub: trainer.title !== labelFor(trainer) ? trainer.title : (trainer.gameVersion || "查看详情"),
+        run: () => {
+          closeModal();
+          void openDetails(trainer);
+        }
+      });
+    }
+    const sysActions = [
+      ["扫描本机已安装游戏", "Steam / Xbox / Epic 自动匹配", () => { switchView("library"); void scanGames(true); }],
+      ["检查已下载修改器更新", "批量检测 FLiNG 新版", () => { switchView("library"); void checkUpdates(false); }],
+      ["切换明暗主题", "暗色 / 浅色模式互切", () => { setTheme(!document.body.classList.contains("theme-light")); render(); }],
+      ["切换点缀色：翡翠脉冲", "高辨识度翠绿游戏风", () => { applyAccent("emerald"); render(); }],
+      ["切换点缀色：电光青蓝", "科技冷调蓝光风格", () => { applyAccent("cyber"); render(); }],
+      ["切换点缀色：琥珀暗金", "暖调金辉点缀风格", () => { applyAccent("amber"); render(); }],
+      ["切换点缀色：极简钛白", "克制纯净无彩色风格", () => { applyAccent("titanium"); render(); }],
+      ["打开修改器下载目录", "在资源管理器中查看本地文件", () => invoke("open_downloads")],
+      ["前往安全与防误报中心", "配置 Defender 白名单与恢复隔离文件", () => switchView("security")]
+    ];
+    for (const [title, sub, act] of sysActions) {
+      if (q && !normalized(title + " " + sub).includes(normalized(q))) continue;
+      items.push({
+        badge: "指令",
+        badgeClass: "tag-blue",
+        title,
+        sub,
+        run: () => {
+          closeModal();
+          void act();
+        }
+      });
+    }
+    return items.slice(0, 12);
+  };
+  let currentItems = [];
+  const paint = () => {
+    currentItems = buildCommands(input.value.trim());
+    if (activeIdx >= currentItems.length) activeIdx = 0;
+    listEl.replaceChildren(...(currentItems.length
+      ? currentItems.map((item, idx) => h("button", {
+        class: "cmd-palette-item" + (idx === activeIdx ? " active" : ""),
+        type: "button",
+        role: "option",
+        "aria-selected": String(idx === activeIdx),
+        onmouseenter: () => {
+          activeIdx = idx;
+          for (const [i, node] of [...listEl.children].entries()) node.classList.toggle("active", i === activeIdx);
+        },
+        onclick: item.run
+      },
+        h("div", "cmd-palette-item-main",
+          h("span", "tag " + item.badgeClass, item.badge),
+          h("strong", null, item.title),
+          h("span", "cmd-palette-sub", item.sub)),
+        h("span", "kbd", "↵")))
+      : [h("div", { class: "muted", style: "padding:22px;text-align:center" }, "没有匹配的本地指令，按 Enter 在线搜索「" + input.value.trim() + "」")]));
+  };
+  input.addEventListener("input", () => {
+    activeIdx = 0;
+    paint();
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (currentItems.length) {
+        activeIdx = (activeIdx + 1) % currentItems.length;
+        paint();
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (currentItems.length) {
+        activeIdx = (activeIdx - 1 + currentItems.length) % currentItems.length;
+        paint();
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (currentItems[activeIdx]) {
+        currentItems[activeIdx].run();
+      } else if (input.value.trim()) {
+        const q = input.value.trim();
+        closeModal();
+        $("global-search").value = q;
+        $("search-wrap").classList.add("has-value");
+        void submitSearch();
+      }
+    }
+  });
+  paint();
+  openModal({
+    title: "快捷指令面板",
+    sub: "快速启动已下载修改器、检索游戏或执行系统操作",
+    body: h("div", "cmd-palette-wrap", input, listEl)
+  });
+  setTimeout(() => input.focus(), 20);
+}
+
+$("btn-cmd").onclick = openCommandPalette;
 $("btn-help").onclick = openHelp;
 $("btn-about").onclick = openAbout;
 $("btn-notif").onclick = (event) => {
@@ -2973,6 +3262,10 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     $("global-search").focus();
   }
+  if ((event.ctrlKey || event.metaKey) && key === "p") {
+    event.preventDefault();
+    openCommandPalette();
+  }
   if (event.ctrlKey && key === "b") {
     event.preventDefault();
     toggleSidebar();
@@ -3001,6 +3294,7 @@ try {
   if (localStorage.getItem("trainerdock.sidebar") === "1") $("app-shell").classList.add("sidebar-collapsed");
 } catch {}
 syncSidebarButton($("app-shell").classList.contains("sidebar-collapsed"));
+applyAccent(currentAccent);
 void applyTheme(lightTheme);
 forcedColors.addEventListener("change", () => {
   void applyTheme(document.body.classList.contains("theme-light"));
