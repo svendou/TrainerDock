@@ -64,24 +64,37 @@ pub struct Shortcut {
     key: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChordKey {
+    Char(char),
+    Function(u8),
+    Insert,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Chord {
     ctrl: bool,
     alt: bool,
     shift: bool,
     numpad: bool,
-    key: char,
+    key: ChordKey,
 }
 
-fn parse_chord(key: &str) -> Option<Chord> {
+fn parse_chord(raw_key: &str) -> Option<Chord> {
+    let normalized = raw_key.replace("数字键", "Num").replace("數字鍵", "Num");
     let mut chord = Chord {
         ctrl: false,
         alt: false,
         shift: false,
         numpad: false,
-        key: ' ',
+        key: ChordKey::Char(' '),
     };
-    let mut suffix = key;
+    let mut suffix = normalized.trim();
     while !suffix.starts_with("Num ") {
         let Some((modifier, rest)) = suffix.split_once('+') else {
             break;
@@ -98,20 +111,66 @@ fn parse_chord(key: &str) -> Option<Chord> {
         chord.numpad = true;
         suffix = numpad_key.trim();
     }
+    let upper = suffix.to_ascii_uppercase();
+    if !chord.numpad {
+        if let Some(num) = upper.strip_prefix('F').and_then(|s| s.parse::<u8>().ok()) {
+            if (1..=12).contains(&num) {
+                chord.key = ChordKey::Function(num);
+                return Some(chord);
+            }
+            return None;
+        }
+        match upper.as_str() {
+            "INSERT" | "INS" => {
+                chord.key = ChordKey::Insert;
+                return Some(chord);
+            }
+            "DELETE" | "DEL" => {
+                if chord.ctrl && chord.alt {
+                    return None;
+                }
+                chord.key = ChordKey::Delete;
+                return Some(chord);
+            }
+            "HOME" => {
+                chord.key = ChordKey::Home;
+                return Some(chord);
+            }
+            "END" => {
+                chord.key = ChordKey::End;
+                return Some(chord);
+            }
+            "PAGEUP" | "PGUP" | "PAGE UP" => {
+                chord.key = ChordKey::PageUp;
+                return Some(chord);
+            }
+            "PAGEDOWN" | "PGDN" | "PAGE DOWN" => {
+                chord.key = ChordKey::PageDown;
+                return Some(chord);
+            }
+            _ => {}
+        }
+    }
     let mut chars = suffix.chars();
     let key = chars.next()?;
-    if chars.next().is_some()
-        || !(key.is_ascii_digit()
-            || chord.numpad && matches!(key, '.' | '+' | '-' | '–' | '−' | '*' | '/'))
-    {
+    if chars.next().is_some() {
         return None;
     }
-    chord.key = if matches!(key, '–' | '−') {
-        '-'
-    } else {
-        key
-    };
-    Some(chord)
+    if key.is_ascii_digit()
+        || (chord.numpad && matches!(key, '.' | '+' | '-' | '–' | '−' | '*' | '/'))
+    {
+        chord.key = ChordKey::Char(if matches!(key, '–' | '−') {
+            '-'
+        } else {
+            key
+        });
+        return Some(chord);
+    }
+    if !chord.numpad && key.is_ascii_alphabetic() && (chord.ctrl || chord.alt || chord.shift) {
+        chord.key = ChordKey::Char(key.to_ascii_uppercase());
+        return Some(chord);
+    }
+    None
 }
 
 pub fn shortcuts(
@@ -152,12 +211,14 @@ mod tests {
     fn maps_numpad_and_number_row_shortcuts() {
         let numpad = parse_chord("Ctrl+Num /").unwrap();
         assert!(numpad.ctrl && numpad.numpad);
-        assert_eq!(numpad.key, '/');
+        assert_eq!(numpad.key, ChordKey::Char('/'));
         let number_row = parse_chord("Alt+1").unwrap();
         assert!(number_row.alt && !number_row.numpad);
-        assert_eq!(number_row.key, '1');
+        assert_eq!(number_row.key, ChordKey::Char('1'));
         assert_eq!(parse_chord("Alt+Num –"), parse_chord("Alt+Num -"));
-        assert_eq!(parse_chord("Num +").unwrap().key, '+');
+        assert_eq!(parse_chord("Num +").unwrap().key, ChordKey::Char('+'));
+        assert_eq!(parse_chord("F1").unwrap().key, ChordKey::Function(1));
+        assert_eq!(parse_chord("Ctrl+F12").unwrap().key, ChordKey::Function(12));
         assert!(parse_chord("Ctrl+Alt+Delete").is_none());
         assert!(parse_chord("Alt+Alt+1").is_none());
     }
@@ -315,10 +376,11 @@ mod windows {
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, GetKeyState, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
-                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_ADD, VK_CONTROL, VK_DECIMAL, VK_DIVIDE,
-                VK_LWIN, VK_MENU, VK_MULTIPLY, VK_NUMLOCK, VK_NUMPAD0, VK_RWIN, VK_SHIFT,
-                VK_SUBTRACT,
+                GetAsyncKeyState, GetKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_KEYBOARD,
+                KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VK_ADD,
+                VK_CONTROL, VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_END, VK_F1, VK_HOME, VK_INSERT,
+                VK_LWIN, VK_MENU, VK_MULTIPLY, VK_NEXT, VK_NUMLOCK, VK_NUMPAD0, VK_PRIOR, VK_RWIN,
+                VK_SHIFT, VK_SUBTRACT,
             },
             WindowsAndMessaging::{
                 EnumWindows, GetForegroundWindow, GetWindow, GetWindowTextLengthW,
@@ -341,6 +403,7 @@ mod windows {
         key: String,
         root_id: String,
         shortcuts: Vec<Shortcut>,
+        started_at: std::time::Instant,
         background: Mutex<Background>,
         lifecycle: Mutex<Lifecycle>,
     }
@@ -448,16 +511,162 @@ mod windows {
         assert!(!game_image_is_running(&same_name));
     }
 
-    impl Process {
-        fn attached_game(&self, hwnd: HWND) -> Option<u32> {
-            if hwnd.is_null() {
-                return None;
+    enum Attachment {
+        Connected(u32),
+        Unattached,
+        ClassicWindow,
+    }
+
+    pub fn num_lock_enabled() -> bool {
+        unsafe { GetKeyState(i32::from(VK_NUMLOCK)) & 1 != 0 }
+    }
+
+    pub fn ensure_num_lock() -> bool {
+        unsafe {
+            if GetKeyState(i32::from(VK_NUMLOCK)) & 1 != 0 {
+                return true;
             }
-            let pid = controls::game_process_id(hwnd, self.pid)
-                .ok()
-                .flatten()
-                .filter(|&pid| pid != self.pid && pid != std::process::id())?;
-            live_process(pid, 0).map(|_| pid)
+            let scan = MapVirtualKeyW(u32::from(VK_NUMLOCK), MAPVK_VK_TO_VSC) as u16;
+            let make = |flags| {
+                let mut ev = INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    ..Default::default()
+                };
+                ev.Anonymous.ki = KEYBDINPUT {
+                    wVk: VK_NUMLOCK,
+                    wScan: scan,
+                    dwFlags: flags | KEYEVENTF_EXTENDEDKEY,
+                    ..Default::default()
+                };
+                ev
+            };
+            let events = [make(0), make(KEYEVENTF_KEYUP)];
+            let size = std::mem::size_of::<INPUT>() as i32;
+            let _ = SendInput(events.len() as u32, events.as_ptr(), size);
+            std::thread::sleep(Duration::from_millis(25));
+            GetKeyState(i32::from(VK_NUMLOCK)) & 1 != 0
+        }
+    }
+
+    fn synthesize_chord(chord: Chord, wait_modifiers_release: bool) -> Result<(), String> {
+        unsafe {
+            if chord.numpad && !ensure_num_lock() {
+                return Err("请先打开键盘 Num Lock。".into());
+            }
+            let any_modifier_down = || {
+                [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+                    .into_iter()
+                    .any(|modifier| GetAsyncKeyState(i32::from(modifier)) < 0)
+            };
+            if wait_modifiers_release {
+                for _ in 0..10 {
+                    if !any_modifier_down() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            } else if any_modifier_down() {
+                return Err("请松开 Ctrl、Shift、Alt 或 Windows 键后重试。".into());
+            }
+            let vk = match chord.key {
+                ChordKey::Char('.') => VK_DECIMAL,
+                ChordKey::Char('+') => VK_ADD,
+                ChordKey::Char('-') => VK_SUBTRACT,
+                ChordKey::Char('*') => VK_MULTIPLY,
+                ChordKey::Char('/') => VK_DIVIDE,
+                ChordKey::Char(digit) if chord.numpad => {
+                    VK_NUMPAD0 + (digit as u16 - u16::from(b'0'))
+                }
+                ChordKey::Char(ch) => ch as u16,
+                ChordKey::Function(n) => VK_F1 + u16::from(n - 1),
+                ChordKey::Insert => VK_INSERT,
+                ChordKey::Delete => VK_DELETE,
+                ChordKey::Home => VK_HOME,
+                ChordKey::End => VK_END,
+                ChordKey::PageUp => VK_PRIOR,
+                ChordKey::PageDown => VK_NEXT,
+            };
+            let keys: Vec<u16> = [
+                chord.ctrl.then_some(VK_CONTROL),
+                chord.alt.then_some(VK_MENU),
+                chord.shift.then_some(VK_SHIFT),
+                Some(vk),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let input = |vk: u16, flags: u32| {
+                let scan = MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16;
+                let extended = matches!(
+                    vk,
+                    VK_DIVIDE | VK_INSERT | VK_DELETE | VK_HOME | VK_END | VK_PRIOR | VK_NEXT
+                );
+                let mut event = INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    ..Default::default()
+                };
+                event.Anonymous.ki = KEYBDINPUT {
+                    wVk: vk,
+                    wScan: scan,
+                    dwFlags: flags | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 },
+                    ..Default::default()
+                };
+                event
+            };
+            let downs: Vec<_> = keys.iter().map(|&k| input(k, 0)).collect();
+            let ups: Vec<_> = keys
+                .iter()
+                .rev()
+                .map(|&k| input(k, KEYEVENTF_KEYUP))
+                .collect();
+            let event_size = std::mem::size_of::<INPUT>() as i32;
+            let sent = SendInput(downs.len() as u32, downs.as_ptr(), event_size) as usize;
+            if sent == 0 {
+                return Err(
+                    "Windows 拦截了按键发送（若游戏以管理员运行，请以管理员身份重启 TrainerDock）。"
+                        .into(),
+                );
+            }
+            // Hold the chord long enough (~70ms) for FLiNG's GetAsyncKeyState polling loop.
+            std::thread::sleep(Duration::from_millis(70));
+            let _ = SendInput(ups.len() as u32, ups.as_ptr(), event_size);
+            if sent != downs.len() {
+                return Err("Windows 未能完整发送快捷键，请尝试以管理员身份重启。".into());
+            }
+            Ok(())
+        }
+    }
+
+    impl Process {
+        fn attachment(&self, hwnd: HWND) -> Attachment {
+            if hwnd.is_null() {
+                return Attachment::Unattached;
+            }
+            match controls::game_process_id(hwnd, self.pid) {
+                Ok(controls::ProcessIdProbe::Attached(pid))
+                    if pid != self.pid
+                        && pid != std::process::id()
+                        && live_process(pid, 0).is_some() =>
+                {
+                    Attachment::Connected(pid)
+                }
+                Ok(controls::ProcessIdProbe::MissingLabel)
+                    if self.started_at.elapsed() >= Duration::from_millis(1500)
+                        && controls::read(hwnd, self.pid)
+                            .ok()
+                            .is_some_and(|rows| rows.is_empty()) =>
+                {
+                    Attachment::ClassicWindow
+                }
+                _ => Attachment::Unattached,
+            }
+        }
+
+        fn is_operable(&self, hwnd: HWND) -> bool {
+            matches!(
+                self.attachment(hwnd),
+                Attachment::Connected(_) | Attachment::ClassicWindow
+            )
         }
 
         fn is_running(&self) -> bool {
@@ -511,46 +720,53 @@ mod windows {
                 return None;
             }
             let windows = self.windows();
-            let game_connection = if let Some(pid) = self.attached_game(windows.main) {
-                if let Some(path) = process_image(pid) {
-                    store.remember_game_executable(self.id, path);
+            let known_exe = store.game_executable(self.id);
+            let known_running = known_exe
+                .as_ref()
+                .is_some_and(|path| game_image_is_running(path));
+            let attachment = self.attachment(windows.main);
+            let game_connection = match attachment {
+                Attachment::Connected(pid) => {
+                    if let Some(path) = process_image(pid) {
+                        store.remember_game_executable(self.id, path);
+                    }
+                    GameConnection::Connected
                 }
-                GameConnection::Connected
-            } else if store
-                .game_executable(self.id)
-                .is_some_and(|path| game_image_is_running(&path))
-            {
-                GameConnection::WaitingForTrainer
-            } else {
-                GameConnection::WaitingForGame
+                Attachment::ClassicWindow => {
+                    if known_exe.is_some() && !known_running {
+                        GameConnection::WaitingForGame
+                    } else {
+                        GameConnection::Connected
+                    }
+                }
+                Attachment::Unattached if known_running => GameConnection::WaitingForTrainer,
+                Attachment::Unattached => GameConnection::WaitingForGame,
             };
+            let confirmed_live_game = matches!(attachment, Attachment::Connected(_))
+                || (matches!(attachment, Attachment::ClassicWindow) && known_running);
             if let Ok(mut life) = self.lifecycle.lock() {
-                match game_connection {
-                    GameConnection::Connected => {
-                        life.was_connected = true;
-                        life.disconnected_at = None;
-                    }
-                    GameConnection::WaitingForGame if life.was_connected => {
-                        let auto_stop = store
-                            .settings()
-                            .map(|s| s.options.auto_stop_trainer)
-                            .unwrap_or(true);
-                        if auto_stop {
-                            let since = *life
-                                .disconnected_at
-                                .get_or_insert_with(std::time::Instant::now);
-                            if since.elapsed() >= Duration::from_secs(12) {
-                                drop(life);
-                                self.terminate();
-                                return None;
-                            }
-                        } else {
-                            life.disconnected_at = None;
+                if confirmed_live_game {
+                    life.was_connected = true;
+                    life.disconnected_at = None;
+                } else if game_connection == GameConnection::WaitingForGame && life.was_connected {
+                    let auto_stop = store
+                        .settings()
+                        .map(|s| s.options.auto_stop_trainer)
+                        .unwrap_or(true);
+                    if auto_stop {
+                        let since = *life
+                            .disconnected_at
+                            .get_or_insert_with(std::time::Instant::now);
+                        if since.elapsed() >= Duration::from_secs(12) {
+                            drop(life);
+                            self.terminate();
+                            return None;
                         }
-                    }
-                    _ => {
+                    } else {
                         life.disconnected_at = None;
                     }
+                } else {
+                    life.disconnected_at = None;
                 }
             }
             Some(ActiveSession {
@@ -659,6 +875,7 @@ mod windows {
                 key,
                 root_id,
                 shortcuts,
+                started_at: std::time::Instant::now(),
                 background: Mutex::new(Background {
                     enabled: true,
                     hidden: Vec::new(),
@@ -790,7 +1007,7 @@ mod windows {
             if hwnd.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if process.attached_game(hwnd).is_none() {
+            if !process.is_operable(hwnd) {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             controls::apply(hwnd, process.pid, key, label, checked, value)
@@ -806,15 +1023,27 @@ mod windows {
             let process = active
                 .as_ref()
                 .filter(|process| process.id == id)
+                .cloned()
                 .ok_or("修改器已退出。")?;
+            drop(active);
             let hwnd = process.windows().main;
             if hwnd.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if process.attached_game(hwnd).is_none() {
+            if !process.is_operable(hwnd) {
                 return Err("等待游戏启动并连接修改器。".into());
             }
-            controls::toggle_or_trigger(hwnd, process.pid, key, label)
+            match controls::toggle_or_trigger(hwnd, process.pid, key, label) {
+                Ok(res) => Ok(res),
+                Err(err) => {
+                    if let Some(chord) = parse_chord(key) {
+                        synthesize_chord(chord, true)?;
+                        Ok(ControlResult::default())
+                    } else {
+                        Err(err)
+                    }
+                }
+            }
         }
 
         pub fn restore_on_exit(&self) {
@@ -863,18 +1092,21 @@ mod windows {
             let process = active
                 .as_ref()
                 .filter(|process| process.id == id)
+                .cloned()
                 .ok_or("修改器已退出。")?;
+            drop(active);
             let chord = process
                 .shortcuts
                 .iter()
                 .find(|shortcut| shortcut.key == key)
                 .and_then(|shortcut| parse_chord(&shortcut.key))
+                .or_else(|| parse_chord(key))
                 .ok_or("这个快捷键尚未适配。")?;
             let windows = process.windows();
             if windows.main.is_null() {
                 return Err("还未找到修改器窗口。".into());
             }
-            if process.attached_game(windows.main).is_none() {
+            if !process.is_operable(windows.main) {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             let host_hwnd = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
@@ -885,77 +1117,24 @@ mod windows {
                 if !windows.visible.is_empty() {
                     return Err("请先将原窗口转入后台，再从控制面板触发。".into());
                 }
-                if chord.numpad && GetKeyState(i32::from(VK_NUMLOCK)) & 1 == 0 {
-                    return Err("请先打开 Num Lock。".into());
-                }
-                if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
-                    .into_iter()
-                    .any(|modifier| GetAsyncKeyState(i32::from(modifier)) < 0)
-                {
-                    return Err("请松开 Ctrl、Shift、Alt 或 Windows 键后重试。".into());
-                }
-                let vk = match chord.key {
-                    '.' => VK_DECIMAL,
-                    '+' => VK_ADD,
-                    '-' => VK_SUBTRACT,
-                    '*' => VK_MULTIPLY,
-                    '/' => VK_DIVIDE,
-                    digit if chord.numpad => VK_NUMPAD0 + (digit as u16 - b'0' as u16),
-                    digit => digit as u16,
-                };
-                let keys: Vec<_> = [
-                    chord.ctrl.then_some(VK_CONTROL),
-                    chord.alt.then_some(VK_MENU),
-                    chord.shift.then_some(VK_SHIFT),
-                    Some(vk),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                let input = |vk, flags| {
-                    let mut event = INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        ..Default::default()
-                    };
-                    event.Anonymous.ki = KEYBDINPUT {
-                        wVk: vk,
-                        dwFlags: flags
-                            | if vk == VK_DIVIDE {
-                                KEYEVENTF_EXTENDEDKEY
-                            } else {
-                                0
-                            },
-                        ..Default::default()
-                    };
-                    event
-                };
-                let events: Vec<_> = keys
-                    .iter()
-                    .map(|&vk| input(vk, 0))
-                    .chain(keys.iter().rev().map(|&vk| input(vk, KEYEVENTF_KEYUP)))
-                    .collect();
-                let event_size = std::mem::size_of::<INPUT>() as i32;
-                let sent = SendInput(events.len() as u32, events.as_ptr(), event_size) as usize;
-                if sent != events.len() {
-                    let release_from = if sent < keys.len() {
-                        events.len() - sent
-                    } else {
-                        sent
-                    };
-                    let releases = &events[release_from..];
-                    if !releases.is_empty() {
-                        SendInput(releases.len() as u32, releases.as_ptr(), event_size);
-                    }
-                    return Err("Windows 未能完整发送快捷键，请使用原窗口。".into());
-                }
             }
-            Ok(())
+            synthesize_chord(chord, false)
         }
     }
 }
 
 #[cfg(windows)]
-pub use windows::Panel;
+pub use windows::{ensure_num_lock, num_lock_enabled, Panel};
+
+#[cfg(not(windows))]
+pub fn num_lock_enabled() -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+pub fn ensure_num_lock() -> bool {
+    false
+}
 
 #[cfg(not(windows))]
 #[derive(Default)]

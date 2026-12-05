@@ -390,8 +390,12 @@ function closeMenu(restoreFocus = false) {
 }
 
 let modalTrigger;
+let modalCleanup;
 
-function openModal({ title, sub, body, footer, size, brand = false, dismissible = true }) {
+function openModal({ title, sub, body, footer, size, brand = false, dismissible = true, onCleanup = null }) {
+  const prevCleanup = modalCleanup;
+  modalCleanup = onCleanup || undefined;
+  prevCleanup?.();
   const modal = $("modal");
   const backdrop = $("modal-backdrop");
   if (!backdrop.classList.contains("open")) modalTrigger = document.activeElement;
@@ -413,6 +417,9 @@ function openModal({ title, sub, body, footer, size, brand = false, dismissible 
 
 let cancelConfirmation;
 function closeModal() {
+  const cleanup = modalCleanup;
+  modalCleanup = undefined;
+  cleanup?.();
   $("modal-backdrop").classList.remove("open");
   modalTrigger?.focus({ preventScroll: true });
   modalTrigger = null;
@@ -1551,6 +1558,7 @@ function renderSettings() {
       settingsRow("关闭窗口时", null, selectControl(options.closeBehavior ?? "ask",
         [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时")),
+      settingsRow("默认以管理员权限运行修改器", "避免游戏以管理员身份运行时系统拦截热键或内存修改。", toggle(Boolean(options.runAsAdmin), "管理员权限运行修改器", (value) => saveOptions({ runAsAdmin: value }))),
       settingsRow("游戏退出后自动关闭修改器", "检测到已连接的游戏退出约 12 秒后，自动停止后台修改器。", toggle(options.autoStopTrainer !== false, "自动关闭修改器", (value) => saveOptions({ autoStopTrainer: value }))),
       settingsRow("收到更新通知", null, toggle(options.notifyUpdates, "更新通知", (value) => saveOptions({ notifyUpdates: value })))),
     panel("下载与网络", "download",
@@ -1680,7 +1688,8 @@ async function refreshTrainerPanel(current) {
   current.nativeControls = nativeControls;
   if (current.panel && panel && previous?.ready === next?.ready &&
       previous?.gameConnection === next?.gameConnection && previous?.background === next?.background &&
-      previous?.rootId === next?.rootId && previous?.key === next?.key && !controlsChanged) return;
+      previous?.rootId === next?.rootId && previous?.key === next?.key &&
+      current.panel.numLock === panel.numLock && current.panel.hostElevated === panel.hostElevated && !controlsChanged) return;
   if (panel === current.panel && !controlsChanged) return;
   current.panel = panel;
   if (!sameSession || next?.gameConnection !== "connected") {
@@ -1865,35 +1874,69 @@ function openSavePresetModal(current, nativeControls) {
   setTimeout(() => nameInput.select(), 30);
 }
 
+function shortcutBaseKey(event) {
+  const code = event.code || "";
+  let m;
+  if ((m = /^F([1-9]|1[0-2])$/.exec(code))) return "F" + m[1];
+  if ((m = /^Digit([0-9])$/.exec(code))) return m[1];
+  if ((m = /^Key([A-Z])$/.exec(code))) return m[1];
+  if ((m = /^Numpad([0-9])$/.exec(code))) return "Num " + m[1];
+  const codeMap = {
+    NumpadAdd: "Num +", NumpadSubtract: "Num -", NumpadMultiply: "Num *", NumpadDivide: "Num /", NumpadDecimal: "Num .",
+    Insert: "Insert", Delete: "Delete", Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown",
+    Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\",
+    Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Backquote: "`"
+  };
+  if (codeMap[code]) return codeMap[code];
+  const raw = event.key || "";
+  if (/^f([1-9]|1[0-2])$/i.test(raw)) return raw.toUpperCase();
+  if (raw.length === 1 && /[a-z0-9]/i.test(raw)) return raw.toUpperCase();
+  return "";
+}
+
+async function applyCompactHotkeysFor(trainerId, sourceItems, clear = false) {
+  const items = sourceItems.map((it) => [it.key, it.label]);
+  prefs = await invoke("apply_compact_hotkeys", { id: trainerId, items, clear });
+  if (selection?.trainer.id === trainerId) renderDetails();
+  const count = (prefs?.hotkeyBindings?.[trainerId] || []).length;
+  notify(clear ? "已恢复原版默认热键。" : "已自动生成 " + count + " 项免小键盘全局热键（如 Alt+1~0）。", "success");
+}
+
 function openHotkeyBindModal(trainerId, key, label, displayName) {
   const currentBindings = prefs?.hotkeyBindings?.[trainerId] || [];
   const existing = currentBindings.find((b) => b.key === key && b.label === label)?.shortcut || "";
   let captured = existing;
   const box = h("div", { class: "hotkey-capture-box", tabindex: "0", role: "button", "aria-label": "按下快捷键" },
-    captured || "请按下快捷键（如 F8 或 Alt+1）");
-  const hint = h("p", { class: "muted", style: "margin:0;font-size:12px" },
-    "支持 F1~F12、Insert/Delete/Home/End/PgUp/PgDn 单键，或 Ctrl / Alt / Shift + 字母/数字组合键。无需小键盘与 NumLock，游戏中全局直接切换该功能。");
-  box.addEventListener("keydown", (event) => {
-    if (event.key === "Tab" || event.key === "Escape") return;
+    captured ? "⚡ " + captured : "请直接按下快捷键（如 F8 或 Alt+1）");
+  const statusEl = h("p", { class: "muted", style: "margin:0 0 6px;font-size:12px" },
+    "支持 F1~F12、小键盘、Insert/Delete/Home/End/PgUp/PgDn 单键，或 Ctrl / Alt / Shift + 数字/字母组合键。");
+  const hint = h("p", { class: "muted", style: "margin:0;font-size:11.5px" },
+    "提示：若修改器已启动，保存后立即在游戏内全局生效；若游戏以管理员运行，请确保 TrainerDock 也以管理员权限运行。");
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") return;
+    if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) {
+      event.preventDefault();
+      return;
+    }
+    const base = shortcutBaseKey(event);
+    if (!base) return;
     event.preventDefault();
     event.stopPropagation();
-    if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return;
     const parts = [];
     if (event.ctrlKey) parts.push("Ctrl");
     if (event.altKey) parts.push("Alt");
     if (event.shiftKey) parts.push("Shift");
-    let base = event.key;
-    if (/^f([1-9]|1[0-2])$/i.test(base)) base = base.toUpperCase();
-    else if (base.length === 1) base = base.toUpperCase();
-    else if (base === "ArrowUp" || base === "ArrowDown" || base === "ArrowLeft" || base === "ArrowRight") return;
     parts.push(base);
     captured = parts.join("+");
     box.textContent = "⚡ " + captured;
-  });
+    statusEl.textContent = "已捕获：" + captured + "，点击下方「保存热键」即可生效。";
+  };
+  window.addEventListener("keydown", onKeyDown, true);
   openModal({
     title: "自定义全局热键",
     sub: displayName + (key ? "（原热键 " + key + "）" : ""),
-    body: h("div", null, box, hint),
+    body: h("div", null, box, statusEl, hint),
+    onCleanup: () => window.removeEventListener("keydown", onKeyDown, true),
     footer: [
       existing ? button("清除绑定", async () => {
         prefs = await invoke("set_hotkey_binding", { id: trainerId, key, label, shortcut: null });
@@ -1908,9 +1951,10 @@ function openHotkeyBindModal(trainerId, key, label, displayName) {
           return;
         }
         prefs = await invoke("set_hotkey_binding", { id: trainerId, key, label, shortcut: captured });
+        const saved = (prefs?.hotkeyBindings?.[trainerId] || []).find((b) => b.key === key && b.label === label)?.shortcut || captured;
         closeModal();
         if (selection?.trainer.id === trainerId) renderDetails();
-        notify("已绑定全局热键 " + captured + "。", "success");
+        notify("已绑定全局热键 " + saved + "。", "success");
       }, "primary")
     ]
   });
@@ -1992,8 +2036,36 @@ function trainerPanelTab(current, file) {
     control.title = action + "「" + name + "」";
     control.setAttribute("aria-label", action + " " + name + "（" + key + "）");
     if (isToggle) control.classList.add("trainer-switch");
-    return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), h("kbd", "kbd", key), control, feedback.node);
+    const customShortcut = (prefs?.hotkeyBindings?.[trainer.id] || [])
+      .find((b) => b.key === key && b.label === label)?.shortcut;
+    const kbdNode = h("button", {
+      class: "kbd-btn" + (customShortcut ? " kbd-custom" : ""),
+      type: "button",
+      title: customShortcut ? "自定义全局热键 " + customShortcut + "（点击修改）" : "点击自定义无小键盘全局热键",
+      onclick: (event) => {
+        event.stopPropagation();
+        openHotkeyBindModal(trainer.id, key, label, name);
+      }
+    }, customShortcut ? "⚡ " + customShortcut : (key || "绑键"));
+    return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), kbdNode, control, feedback.node);
   });
+
+  const existingBindings = prefs?.hotkeyBindings?.[trainer.id] || [];
+  const hasNumpadKeys = shortcuts.some((s) => /(?:^|\+)Num\s|数字键|數字鍵/i.test(s.key || ""));
+  const elevationBanner = !hostElevated ? h("div", "panel-assist-banner warn",
+    h("span", null, "当前未以管理员权限运行 — 若游戏内按键或功能不生效，请提权重启客户端。"),
+    button("以管理员身份重启", () => invoke("restart_elevated"), "primary", "shieldCheck")) : null;
+  const numlockBanner = panel.numLock === false && hasNumpadKeys && existingBindings.length < 3
+    ? h("div", "panel-assist-banner",
+      h("span", null, "检测到键盘 NumLock 已关闭，原版小键盘热键（Num 0~9）不会响应。"),
+      h("div", "row-actions",
+        button("开启 NumLock", async () => {
+          const ok = await invoke("enable_num_lock");
+          if (selection === current) await refreshTrainerPanel(current);
+          notify(ok ? "已开启键盘 NumLock。" : "无法自动切换 NumLock，请按物理键盘 NumLock 键。", ok ? "success" : "warn");
+        }, "primary"),
+        button("免小键盘 (Alt+1~0)", () => applyCompactHotkeysFor(trainer.id, shortcuts, false), "secondary")))
+    : null;
 
   let presetsBar = null;
   if (nativeControls.length && !waitingForGame) {
@@ -2030,10 +2102,14 @@ function trainerPanelTab(current, file) {
         button("保存当前为预设", () => openSavePresetModal(current, nativeControls), "secondary")));
   }
 
+  const remapActions = h("div", "row-actions",
+    hasNumpadKeys ? button("免小键盘 (Alt+1~0)", () => applyCompactHotkeysFor(trainer.id, shortcuts, false), "secondary") : null,
+    existingBindings.length ? button("恢复默认键位", () => applyCompactHotkeysFor(trainer.id, shortcuts, true), "ghost") : null);
+
   let filterBar = null;
-  if (shortcuts.length >= 6 && !waitingForGame) {
+  if (shortcuts.length) {
     filterBar = h("div", "panel-filter-bar",
-      filters([
+      shortcuts.length >= 6 && !waitingForGame ? filters([
         ["all", "全部", shortcuts.length],
         ["pinned", "★ 常用", pinnedSet.size || null],
         ["combat", "生存战斗"],
@@ -2042,28 +2118,31 @@ function trainerPanelTab(current, file) {
       ], catFilter, (nextCat) => {
         current.panelCategory = nextCat;
         renderDetails();
-      }),
-      nativeControls.length ? h("span", { class: "muted", style: "font-size:11.5px" }, "点击键位可改绑无小键盘全局热键") : null);
+      }) : h("span", { class: "muted", style: "font-size:11.5px" }, "点击任意键位可自定义全局快捷键（无需小键盘）"),
+      remapActions);
   }
 
   const exeName = prefs?.gameExecutables?.[trainer.id];
-  return h("section", { class: "trainer-panel" + (waitingForGame ? " trainer-panel-locked" : ""), "aria-label": "修改器控制面板" },
+  const waitBanner = waitingForGame ? h("div", "panel-assist-banner wait",
+    h("span", { role: "status" }, gameConnectionLabel(session) + "（游戏连接后开关自动解锁，可先在下方预设热键）"),
+    h("div", "row-actions",
+      exeName ? button("启动游戏 (" + exeName + ")", () => invoke("launch_game", { id: trainer.id }), "primary", "game") : null,
+      button(exeName ? "更换游戏程序" : "关联游戏 .exe", async () => {
+        prefs = await invoke("choose_game_executable", { id: trainer.id, reset: false });
+        renderDetails();
+      }, exeName ? "ghost" : "primary", "folder"),
+      button("查看原窗口", () => invoke("set_trainer_panel_background", { id: trainer.id, background: false }), "secondary"))) : null;
+
+  return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
+    elevationBanner,
+    numlockBanner,
+    waitBanner,
     waitingForGame || session.background || nativeControls.length ? null : h("p", "trainer-panel-guidance muted", "点击「转入后台」后可使用面板内的按钮。"),
     waitingForGame ? null : h("p", { class: "trainer-panel-connected", role: "status" }, gameConnectionLabel(session)),
     presetsBar,
     filterBar,
-    rows.length ? h("ul", { class: "trainer-shortcuts", inert: waitingForGame }, rows)
-      : h("p", { class: "muted", style: "padding:18px 0;text-align:center" }, catFilter === "pinned" ? "点击功能左侧 ☆ 即可收藏置顶到常用区。" : "该分类下暂无功能项。"),
-    waitingForGame ? h("div", "trainer-panel-wait",
-      h("div", "trainer-panel-wait-card",
-        h("p", { role: "status" }, gameConnectionLabel(session)),
-        h("div", "trainer-panel-empty-actions",
-          exeName ? button("启动游戏 (" + exeName + ")", () => invoke("launch_game", { id: trainer.id }), "primary", "game") : null,
-          button(exeName ? "更换游戏程序" : "关联游戏 .exe", async () => {
-            prefs = await invoke("choose_game_executable", { id: trainer.id, reset: false });
-            renderDetails();
-          }, exeName ? "ghost" : "primary", "folder"),
-          button("查看原窗口", () => invoke("set_trainer_panel_background", { id: trainer.id, background: false }), "secondary")))) : null);
+    rows.length ? h("ul", { class: "trainer-shortcuts" }, rows)
+      : h("p", { class: "muted", style: "padding:18px 0;text-align:center" }, catFilter === "pinned" ? "点击功能左侧 ☆ 即可收藏置顶到常用区。" : "该分类下暂无功能项。"));
 }
 
 function panelRowFeedback(current, field) {
@@ -2232,9 +2311,22 @@ function renderOptionList(container, current) {
       : current.options ? "官网暂无可展示的功能列表。" : "正在读取功能列表…"));
     return;
   }
+  const trainerId = current.trainer.id;
+  const preferred = preferredFile(trainerId);
+  const session = current.panel?.session;
+  if (preferred && /\.exe$/i.test(preferred.name) && !session) {
+    container.append(h("div", "panel-assist-banner",
+      h("span", null, "提示：请先启动修改器，热键与开关才会在游戏内生效。点击下方键位可提前改绑快捷键。"),
+      button("启动并进入控制面板", () => launchFile(current.trainer, preferred), "primary", "play")));
+  } else if (session) {
+    container.append(h("div", "panel-assist-banner",
+      h("span", null, "修改器正在后台运行，点击键位可改绑热键，或进入控制面板直接点击开关。"),
+      button("切换到控制面板", () => setDrawerTab("panel"), "secondary")));
+  }
   const list = h("ul", "detail-options-list");
   const countEl = h("span", "muted", "");
   const paintItems = () => {
+    const bindings = prefs?.hotkeyBindings?.[trainerId] || [];
     const q = normalized(current.optionFilter || "");
     const visible = options.filter(({ key, label }) => {
       if (!q) return true;
@@ -2244,10 +2336,21 @@ function renderOptionList(container, current) {
     countEl.textContent = q ? visible.length + " / " + options.length + " 项" : "共 " + options.length + " 项";
     list.replaceChildren(...visible.map(({ key, label }) => {
       const chinese = translatedOptions.get(label);
-      return h("li", null, h("kbd", "kbd", key), h("span", { title: chinese ? label : null }, chinese || label));
+      const display = chinese || label;
+      const normKey = (key || "").replace("数字键", "Num").replace("數字鍵", "Num");
+      const bound = bindings.find((b) => (b.key === key || b.key === normKey) && b.label === label)?.shortcut;
+      const kbdBtn = h("button", {
+        class: "kbd-btn" + (bound ? " kbd-custom" : ""),
+        type: "button",
+        title: bound ? "自定义全局热键 " + bound + "（点击修改）" : "点击改绑无小键盘全局热键",
+        onclick: () => openHotkeyBindModal(trainerId, normKey || key, label, display)
+      }, bound ? "⚡ " + bound : key);
+      return h("li", null, kbdBtn, h("span", { title: chinese ? label : null }, display));
     }));
   };
-  if (options.length >= 8) {
+  const hasNumpadOptions = options.some(({ key }) => /(?:^|\+)Num\s|数字键|數字鍵/i.test(key || ""));
+  const hasBoundOptions = (prefs?.hotkeyBindings?.[trainerId] || []).length > 0;
+  if (options.length >= 8 || hasNumpadOptions) {
     const filterInput = h("input", {
       class: "text-input",
       type: "text",
@@ -2259,7 +2362,15 @@ function renderOptionList(container, current) {
       current.optionFilter = filterInput.value;
       paintItems();
     });
-    container.append(h("div", "detail-options-toolbar", filterInput, countEl));
+    const normOptions = options.map(({ key, label }) => ({
+      key: (key || "").replace("数字键", "Num").replace("數字鍵", "Num"),
+      label
+    }));
+    container.append(h("div", "detail-options-toolbar",
+      filterInput,
+      countEl,
+      hasNumpadOptions ? button("免小键盘 (Alt+1~0)", () => applyCompactHotkeysFor(trainerId, normOptions, false), "secondary") : null,
+      hasBoundOptions ? button("恢复默认", () => applyCompactHotkeysFor(trainerId, normOptions, true), "ghost") : null));
   }
   paintItems();
   container.append(list);
@@ -2661,11 +2772,11 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     switchView(tabOrder[Number(event.key) - 1]);
   }
-  if (event.key === "F1") {
+  if (event.key === "F1" && !activePanelSession && !selection?.panel?.session) {
     event.preventDefault();
     if (!$("modal-backdrop").classList.contains("open")) openHelp();
   }
-  if (event.key === "F5") {
+  if (event.key === "F5" && !activePanelSession && !selection?.panel?.session && !$("modal-backdrop").classList.contains("open")) {
     event.preventDefault();
     void refreshCatalog();
   }

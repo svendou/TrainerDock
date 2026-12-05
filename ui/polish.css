@@ -945,6 +945,23 @@ table.data-table tr { transition: background .12s; }
 }
 
 /* v0.2.50: Presets, pinned controls, custom hotkeys, active bar & discovery strip */
+.panel-assist-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-input);
+  font-size: 12.5px;
+}
+.panel-assist-banner.warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: color-mix(in srgb, var(--amber-soft) 55%, var(--bg-input));
+}
 .panel-presets-bar {
   display: flex;
   flex-wrap: wrap;

@@ -1,5 +1,5 @@
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     App, AppHandle, Manager, WebviewWindow,
 };
@@ -39,9 +39,11 @@ fn build_menu<M: Manager<tauri::Wry>>(
             None::<&str>,
         )?;
         let sep = PredefinedMenuItem::separator(manager)?;
-        Menu::with_items(manager, &[&status, &toggle, &stop, &sep, &open, &quit])
+        let items: [&dyn IsMenuItem<tauri::Wry>; 6] = [&status, &toggle, &stop, &sep, &open, &quit];
+        Menu::with_items(manager, &items)
     } else {
-        Menu::with_items(manager, &[&open, &quit])
+        let items: [&dyn IsMenuItem<tauri::Wry>; 2] = [&open, &quit];
+        Menu::with_items(manager, &items)
     }
 }
 

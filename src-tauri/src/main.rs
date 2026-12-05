@@ -521,7 +521,15 @@ async fn launch_trainer(
 
 #[tauri::command]
 async fn restart_elevated(app: AppHandle) -> Result<(), String> {
-    blocking(system::restart_self_elevated).await?;
+    let app_for_stop = app.clone();
+    blocking(move || {
+        let _ = app_for_stop.state::<panel::Panel>().stop_active();
+        app_for_stop
+            .state::<hotkeys::GlobalHotkeys>()
+            .sync(&app_for_stop, None, &[]);
+        system::restart_self_elevated()
+    })
+    .await?;
     app.exit(0);
     Ok(())
 }
@@ -533,6 +541,7 @@ struct PanelInfo {
     title: Option<&'static str>,
     requires_admin: bool,
     host_elevated: bool,
+    num_lock: bool,
     session: Option<panel::Session>,
 }
 
@@ -548,6 +557,7 @@ async fn trainer_panel(id: u64, app: AppHandle) -> Result<Option<PanelInfo>, Str
             title: profile.map(|profile| profile.title),
             requires_admin: profile.is_some_and(|profile| profile.requires_admin),
             host_elevated: system::is_elevated(),
+            num_lock: panel::num_lock_enabled(),
             session: app
                 .state::<panel::Panel>()
                 .session(id, app.state::<Store>().inner())?,
@@ -607,6 +617,37 @@ fn set_hotkey_binding(
         }
     }
     state.preferences()
+}
+
+#[tauri::command]
+fn apply_compact_hotkeys(
+    id: u64,
+    items: Vec<(String, String)>,
+    clear: bool,
+    app: AppHandle,
+    state: State<'_, Store>,
+) -> Result<Preferences, String> {
+    let next = if clear {
+        Vec::new()
+    } else {
+        hotkeys::compact_bindings_for(&items)
+    };
+    if !clear && next.is_empty() {
+        return Err("当前修改器没有需要转换的小键盘数字热键（Num 0~9）。".into());
+    }
+    let updated = state.replace_hotkey_bindings(id, next)?;
+    if let Ok(Some(active)) = app.state::<panel::Panel>().active_session(state.inner()) {
+        if active.id == id {
+            app.state::<hotkeys::GlobalHotkeys>()
+                .sync(&app, Some(id), &updated);
+        }
+    }
+    state.preferences()
+}
+
+#[tauri::command]
+async fn enable_num_lock() -> Result<bool, String> {
+    blocking(|| Ok(panel::ensure_num_lock())).await
 }
 
 #[tauri::command]
@@ -838,6 +879,8 @@ fn main() {
             set_trainer_panel_background,
             trigger_trainer_panel_shortcut,
             set_hotkey_binding,
+            apply_compact_hotkeys,
+            enable_num_lock,
             choose_game_executable,
             launch_game,
             restart_elevated,

@@ -14,18 +14,30 @@ use windows::{
     },
 };
 
-struct Apartment;
+struct Apartment {
+    uninit: bool,
+}
 
 impl Apartment {
     fn enter() -> Result<Self> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-        Ok(Self)
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(Self { uninit: true })
+        } else if hr.0 == -2147417850_i32 {
+            // RPC_E_CHANGED_MODE (0x80010106): thread already initialized as STA; reuse it.
+            Ok(Self { uninit: false })
+        } else {
+            hr.ok()?;
+            Ok(Self { uninit: false })
+        }
     }
 }
 
 impl Drop for Apartment {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        if self.uninit {
+            unsafe { CoUninitialize() };
+        }
     }
 }
 
@@ -65,10 +77,17 @@ fn process_id_from_label(text: &str) -> Option<u32> {
     (value != 0).then_some(value)
 }
 
-pub(super) fn game_process_id(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Option<u32>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcessIdProbe {
+    Attached(u32),
+    Unattached,
+    MissingLabel,
+}
+
+pub(super) fn game_process_id(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<ProcessIdProbe> {
     let _apartment = Apartment::enter()?;
     let Some((automation, root)) = automation_for_process(hwnd, pid)? else {
-        return Ok(None);
+        return Ok(ProcessIdProbe::Unattached);
     };
     unsafe {
         let condition = automation.CreatePropertyCondition(
@@ -76,9 +95,14 @@ pub(super) fn game_process_id(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<O
             &VARIANT::from(BSTR::from("m_label_processid")),
         )?;
         let Ok(label) = root.FindFirst(TreeScope_Descendants, &condition) else {
-            return Ok(None);
+            return Ok(ProcessIdProbe::MissingLabel);
         };
-        Ok(process_id_from_label(&label.CurrentName()?.to_string()))
+        Ok(
+            match process_id_from_label(&label.CurrentName()?.to_string()) {
+                Some(found) => ProcessIdProbe::Attached(found),
+                None => ProcessIdProbe::Unattached,
+            },
+        )
     }
 }
 
@@ -276,16 +300,27 @@ pub(super) fn apply(
             if (state == ToggleState_On) != checked {
                 toggle.Toggle().map_err(|_| "原修改器未能操作该开关。")?;
             }
-            let state = toggle
-                .CurrentToggleState()
-                .map_err(|_| "无法确认开关状态。")?;
             let expected = if checked {
                 ToggleState_On
             } else {
                 ToggleState_Off
             };
+            let mut state = toggle
+                .CurrentToggleState()
+                .map_err(|_| "无法确认开关状态。")?;
+            for _ in 0..6 {
+                if state == expected {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(45));
+                state = toggle
+                    .CurrentToggleState()
+                    .map_err(|_| "无法确认开关状态。")?;
+            }
             if state != expected {
-                return Err("原修改器尚未确认开关状态。".into());
+                return Err(
+                    "原修改器尚未确认开关状态（可能特征码扫描中或与当前游戏版本不匹配）。".into(),
+                );
             }
             result.checked = Some(checked);
         } else if value.is_none() {
@@ -312,11 +347,20 @@ pub(super) fn toggle_or_trigger(
     }
     let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
     unsafe {
+        let before = toggle.CurrentToggleState().ok();
         toggle.Toggle().map_err(|_| "原修改器未能操作该功能。")?;
         let checked = if row.number.is_none() || row.adjustable {
-            toggle
-                .CurrentToggleState()
-                .ok()
+            let mut current = toggle.CurrentToggleState().ok();
+            if before.is_some() && current == before {
+                for _ in 0..6 {
+                    std::thread::sleep(std::time::Duration::from_millis(45));
+                    current = toggle.CurrentToggleState().ok();
+                    if current != before {
+                        break;
+                    }
+                }
+            }
+            current
                 .filter(|state| *state != ToggleState_Indeterminate)
                 .map(|state| state == ToggleState_On)
         } else {

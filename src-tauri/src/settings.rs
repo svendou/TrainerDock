@@ -294,6 +294,21 @@ impl Store {
         Ok(self.hotkey_bindings_for(id))
     }
 
+    pub fn replace_hotkey_bindings(
+        &self,
+        id: u64,
+        bindings: Vec<HotkeyBinding>,
+    ) -> Result<Vec<HotkeyBinding>, String> {
+        self.modify(|settings| {
+            if bindings.is_empty() {
+                settings.hotkey_bindings.remove(&id);
+            } else {
+                settings.hotkey_bindings.insert(id, bindings);
+            }
+        })?;
+        Ok(self.hotkey_bindings_for(id))
+    }
+
     #[cfg(windows)]
     pub fn remember_game_executable(&self, id: u64, path: PathBuf) {
         if self.game_executable(id).as_ref() != Some(&path) {

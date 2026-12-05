@@ -13,27 +13,66 @@ const MOD_SHIFT_FLAG: u32 = 4;
 #[cfg(any(windows, test))]
 const MOD_NOREPEAT_FLAG: u32 = 16384;
 
-/// Parses a user shortcut such as `"F8"`, `"Alt+1"`, or `"Ctrl+Shift+H"` into
+/// Parses a user shortcut such as `"F8"`, `"Alt+1"`, `"Num 1"`, or `"Ctrl+Shift+H"` into
 /// `(win32_modifiers, win32_vk, canonical_display)`.
 pub fn parse_global_shortcut(raw: &str) -> Result<(u32, u32, String), String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 32 {
+    if trimmed.is_empty() || trimmed.len() > 36 {
         return Err("请输入有效的快捷键组合，例如 F8 或 Alt+1。".into());
     }
-    let parts: Vec<&str> = trimmed.split('+').map(str::trim).collect();
-    let Some((&base_raw, mod_parts)) = parts.split_last() else {
-        return Err("请输入有效的快捷键组合。".into());
-    };
     let mut ctrl = false;
     let mut alt = false;
     let mut shift = false;
-    for part in mod_parts {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" if !ctrl => ctrl = true,
-            "alt" if !alt => alt = true,
-            "shift" if !shift => shift = true,
-            _ => return Err("修饰键仅支持 Ctrl、Alt、Shift（不支持 Win 键）。".into()),
+    let mut rest = trimmed;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        if let Some(after) = lower
+            .strip_prefix("ctrl+")
+            .or_else(|| lower.strip_prefix("control+"))
+        {
+            if ctrl {
+                return Err("修饰键重复。".into());
+            }
+            ctrl = true;
+            rest = rest[rest.len() - after.len()..].trim_start();
+            continue;
         }
+        if let Some(after) = lower.strip_prefix("ctrl +") {
+            if ctrl {
+                return Err("修饰键重复。".into());
+            }
+            ctrl = true;
+            rest = rest[rest.len() - after.len()..].trim_start();
+            continue;
+        }
+        if let Some(after) = lower
+            .strip_prefix("alt+")
+            .or_else(|| lower.strip_prefix("alt +"))
+        {
+            if alt {
+                return Err("修饰键重复。".into());
+            }
+            alt = true;
+            rest = rest[rest.len() - after.len()..].trim_start();
+            continue;
+        }
+        if let Some(after) = lower
+            .strip_prefix("shift+")
+            .or_else(|| lower.strip_prefix("shift +"))
+        {
+            if shift {
+                return Err("修饰键重复。".into());
+            }
+            shift = true;
+            rest = rest[rest.len() - after.len()..].trim_start();
+            continue;
+        }
+        break;
+    }
+
+    let base_raw = rest.trim();
+    if base_raw.is_empty() {
+        return Err("请输入有效的快捷键组合。".into());
     }
     let has_modifier = ctrl || alt || shift;
     let upper = base_raw.to_ascii_uppercase();
@@ -43,6 +82,28 @@ pub fn parse_global_shortcut(raw: &str) -> Result<(u32, u32, String), String> {
                 return Err("功能键仅支持 F1 至 F12。".into());
             }
             (112 + (num - 1), format!("F{num}"), true)
+        } else if let Some(numpad) = upper
+            .strip_prefix("NUM ")
+            .or_else(|| upper.strip_prefix("NUMPAD "))
+            .or_else(|| upper.strip_prefix("NUMPAD"))
+            .map(str::trim)
+        {
+            match numpad {
+                d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
+                    let digit = d.as_bytes()[0];
+                    (
+                        96 + u32::from(digit - b'0'),
+                        format!("Num {}", digit as char),
+                        true,
+                    )
+                }
+                "." | "DECIMAL" => (110, "Num .".into(), true),
+                "+" | "ADD" => (107, "Num +".into(), true),
+                "-" | "–" | "−" | "SUBTRACT" => (109, "Num -".into(), true),
+                "*" | "MULTIPLY" => (106, "Num *".into(), true),
+                "/" | "DIVIDE" => (111, "Num /".into(), true),
+                _ => return Err("不支持该小键盘按键。".into()),
+            }
         } else {
             match upper.as_str() {
                 "INSERT" | "INS" => (0x2D, "Insert".into(), true),
@@ -70,12 +131,20 @@ pub fn parse_global_shortcut(raw: &str) -> Result<(u32, u32, String), String> {
                         return Err("不支持该按键，请使用 F1~F12、字母、数字或方向功能键。".into());
                     }
                 }
-                _ => return Err("不支持该按键，请使用 F1~F12 或 Ctrl/Alt/Shift 组合键。".into()),
+                _ => {
+                    if upper.contains("WIN") || upper.contains("META") {
+                        return Err("修饰键仅支持 Ctrl、Alt、Shift（不支持 Win 键）。".into());
+                    }
+                    return Err("不支持该按键，请使用 F1~F12 或 Ctrl/Alt/Shift 组合键。".into());
+                }
             }
         };
 
     if !standalone_allowed && !has_modifier {
-        return Err("普通字母、数字与符号键请搭配 Ctrl、Alt 或 Shift 使用（如 Alt+1），避免影响正常游戏操作。".into());
+        return Err(
+            "普通字母、数字与符号键请搭配 Ctrl、Alt 或 Shift 使用（如 Alt+1），避免影响正常游戏操作。"
+                .into(),
+        );
     }
     if ctrl && alt && vk == 0x2E {
         return Err("不能使用系统保留组合键 Ctrl+Alt+Delete。".into());
@@ -103,6 +172,61 @@ pub fn parse_global_shortcut(raw: &str) -> Result<(u32, u32, String), String> {
     Ok((mods, vk, canonical.join("+")))
 }
 
+/// Generates compact numpad-free bindings (`Alt+1..0`, `Ctrl+Alt+1..0`, etc.)
+/// for FLiNG options that originally require physical `Num 0..9` keys.
+pub fn compact_bindings_for(items: &[(String, String)]) -> Vec<HotkeyBinding> {
+    let mut used = Vec::<String>::new();
+    let mut out = Vec::new();
+    for (key, label) in items {
+        let normalized = key.replace("数字键", "Num").replace("數字鍵", "Num");
+        let mapped = if let Some(d) = normalized.strip_prefix("Num ").map(str::trim) {
+            match d {
+                digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                    Some(format!("Alt+{digit}"))
+                }
+                "+" => Some("Alt+=".into()),
+                "-" | "–" | "−" => Some("Alt+-".into()),
+                "." => Some("Alt+.".into()),
+                "/" => Some("Alt+/".into()),
+                _ => None,
+            }
+        } else if let Some(d) = normalized.strip_prefix("Ctrl+Num ").map(str::trim) {
+            if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() {
+                Some(format!("Ctrl+Alt+{d}"))
+            } else {
+                None
+            }
+        } else if let Some(d) = normalized.strip_prefix("Alt+Num ").map(str::trim) {
+            if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() {
+                Some(format!("Alt+Shift+{d}"))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(candidate) = mapped else {
+            continue;
+        };
+        let Ok((_, _, canonical)) = parse_global_shortcut(&candidate) else {
+            continue;
+        };
+        if used
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&canonical))
+        {
+            continue;
+        }
+        used.push(canonical.clone());
+        out.push(HotkeyBinding {
+            key: key.clone(),
+            label: label.clone(),
+            shortcut: canonical,
+        });
+    }
+    out
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::{mpsc, Arc, Mutex};
@@ -112,13 +236,16 @@ mod imp {
         System::Threading::GetCurrentThreadId,
         UI::{
             Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
-            WindowsAndMessaging::{GetMessageW, PostThreadMessageW, MSG, WM_HOTKEY, WM_QUIT},
+            WindowsAndMessaging::{
+                GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_HOTKEY,
+                WM_QUIT, WM_USER,
+            },
         },
     };
 
     use super::{parse_global_shortcut, HotkeyBinding};
 
-    const WM_RELOAD: u32 = 0x0400 + 42;
+    const WM_RELOAD: u32 = WM_USER + 42;
 
     #[derive(Clone)]
     struct Entry {
@@ -138,6 +265,22 @@ mod imp {
     #[derive(Default)]
     pub struct GlobalHotkeys(Arc<Mutex<Inner>>);
 
+    fn reload_entries(shared: &Mutex<Inner>, active: &mut Vec<(i32, Entry)>) {
+        for (id, _) in active.drain(..) {
+            unsafe {
+                UnregisterHotKey(std::ptr::null_mut(), id);
+            }
+        }
+        let next = shared.lock().map(|g| g.desired.clone()).unwrap_or_default();
+        for (idx, entry) in next.into_iter().enumerate() {
+            let hot_id = (idx as i32) + 1;
+            let ok = unsafe { RegisterHotKey(std::ptr::null_mut(), hot_id, entry.mods, entry.vk) };
+            if ok != 0 {
+                active.push((hot_id, entry));
+            }
+        }
+    }
+
     impl GlobalHotkeys {
         fn ensure_thread(&self, app: &AppHandle) -> Option<u32> {
             let mut guard = self.0.lock().ok()?;
@@ -152,9 +295,20 @@ mod imp {
                 .spawn(move || {
                     let tid = unsafe { GetCurrentThreadId() };
                     let mut msg: MSG = unsafe { std::mem::zeroed() };
-                    let _ = unsafe { PostThreadMessageW(tid, WM_RELOAD, 0, 0) };
+                    // Force Windows to create the thread message queue BEFORE waking callers,
+                    // otherwise PostThreadMessageW fails with ERROR_INVALID_THREAD_ID.
+                    unsafe {
+                        PeekMessageW(
+                            &mut msg,
+                            std::ptr::null_mut(),
+                            WM_USER,
+                            WM_USER,
+                            PM_NOREMOVE,
+                        );
+                    }
                     let _ = tx.send(tid);
                     let mut active: Vec<(i32, Entry)> = Vec::new();
+                    reload_entries(&shared, &mut active);
                     loop {
                         let ret = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
                         if ret <= 0 || msg.message == WM_QUIT {
@@ -166,36 +320,24 @@ mod imp {
                             break;
                         }
                         if msg.message == WM_RELOAD {
-                            for (id, _) in active.drain(..) {
-                                unsafe {
-                                    UnregisterHotKey(std::ptr::null_mut(), id);
-                                }
-                            }
-                            let next = shared.lock().map(|g| g.desired.clone()).unwrap_or_default();
-                            for (idx, entry) in next.into_iter().enumerate() {
-                                let hot_id = (idx as i32) + 1;
-                                let ok = unsafe {
-                                    RegisterHotKey(
-                                        std::ptr::null_mut(),
-                                        hot_id,
-                                        entry.mods,
-                                        entry.vk,
-                                    )
-                                };
-                                if ok != 0 {
-                                    active.push((hot_id, entry));
-                                }
-                            }
+                            reload_entries(&shared, &mut active);
                         } else if msg.message == WM_HOTKEY {
                             let hot_id = msg.wParam as i32;
                             if let Some((_, entry)) =
                                 active.iter().find(|(id, _)| *id == hot_id).cloned()
                             {
-                                let _ = app.state::<crate::panel::Panel>().trigger_bound_control(
-                                    entry.trainer_id,
-                                    &entry.key,
-                                    &entry.label,
-                                );
+                                // Run UIA / SendInput on an MTA worker thread, never on the
+                                // GUI message-loop thread where IME/TSF initializes STA COM.
+                                let app_for_call = app.clone();
+                                let _ = tauri::async_runtime::spawn_blocking(move || {
+                                    let _ = app_for_call
+                                        .state::<crate::panel::Panel>()
+                                        .trigger_bound_control(
+                                            entry.trainer_id,
+                                            &entry.key,
+                                            &entry.label,
+                                        );
+                                });
                             }
                         }
                     }
@@ -234,14 +376,14 @@ mod imp {
                 }
                 return;
             }
+            if let Ok(mut guard) = self.0.lock() {
+                guard.desired = entries;
+            }
             let Some(tid) = self.ensure_thread(app) else {
                 return;
             };
-            if let Ok(mut guard) = self.0.lock() {
-                guard.desired = entries;
-                unsafe {
-                    PostThreadMessageW(tid, WM_RELOAD, 0, 0);
-                }
+            unsafe {
+                PostThreadMessageW(tid, WM_RELOAD, 0, 0);
             }
         }
 
@@ -279,7 +421,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_function_keys_and_modifier_combos_and_rejects_bare_letters() {
+    fn parses_function_keys_numpad_and_modifier_combos_and_rejects_bare_letters() {
         let (mods, vk, text) = parse_global_shortcut("f8").unwrap();
         assert_eq!(mods, MOD_NOREPEAT_FLAG);
         assert_eq!(vk, 119);
@@ -290,8 +432,26 @@ mod tests {
         assert_eq!(vk, u32::from(b'1'));
         assert_eq!(text, "Alt+1");
 
+        let (mods, vk, text) = parse_global_shortcut("Num 1").unwrap();
+        assert_eq!(mods, MOD_NOREPEAT_FLAG);
+        assert_eq!(vk, 97);
+        assert_eq!(text, "Num 1");
+
         assert!(parse_global_shortcut("w").is_err());
         assert!(parse_global_shortcut("1").is_err());
         assert!(parse_global_shortcut("Ctrl+Alt+Delete").is_err());
+    }
+
+    #[test]
+    fn builds_compact_numpad_free_bindings() {
+        let sample = vec![
+            ("Num 1".to_owned(), "Infinite Health".to_owned()),
+            ("Ctrl+Num 1".to_owned(), "Set Gold".to_owned()),
+            ("F1".to_owned(), "Activate".to_owned()),
+        ];
+        let mapped = compact_bindings_for(&sample);
+        assert_eq!(mapped.len(), 2);
+        assert_eq!(mapped[0].shortcut, "Alt+1");
+        assert_eq!(mapped[1].shortcut, "Ctrl+Alt+1");
     }
 }
