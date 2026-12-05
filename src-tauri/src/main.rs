@@ -488,6 +488,7 @@ async fn launch_trainer(
                 }
             }
         };
+        let trainer_name = file_name(&file);
         let app_for_start = app.clone();
         let matched_profile =
             profile.filter(|profile| profile.version_key == key && profile.matches_file(&file));
@@ -507,7 +508,7 @@ async fn launch_trainer(
         app.state::<hotkeys::GlobalHotkeys>()
             .sync(&app, Some(id), &bindings);
         #[cfg(windows)]
-        tray::refresh(&app, Some((file_name(&file), true)));
+        tray::refresh(&app, Some((trainer_name, true)));
     } else if config.options.run_as_admin && !system::is_elevated() {
         let target = file.clone();
         blocking(move || system::launch_elevated(&target)).await?;
