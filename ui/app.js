@@ -15,6 +15,9 @@ const storageKey = "trainerdock.library.v1";
 const metadata = new Map();
 const favorites = new Set();
 const coverCache = new Map();
+const resolvedCovers = new Map();
+const cachedOptionsMap = new Map();
+const recentPlayed = new Map();
 const matches = new Map();
 const updates = new Map();
 const latestVersions = new Map();
@@ -69,6 +72,12 @@ try {
   }
   for (const [id, cfg] of JSON.parse(localStorage.getItem("trainerdock.presets.v1") || "[]")) {
     if (Number.isSafeInteger(id) && cfg && Array.isArray(cfg.items)) trainerPresets.set(id, cfg);
+  }
+  for (const [id, opts] of JSON.parse(localStorage.getItem("trainerdock.optionsCache.v1") || "[]")) {
+    if (Number.isSafeInteger(id) && Array.isArray(opts) && opts.length) cachedOptionsMap.set(id, opts);
+  }
+  for (const [id, ts] of JSON.parse(localStorage.getItem("trainerdock.recentPlayed.v1") || "[]")) {
+    if (Number.isSafeInteger(id) && Number.isFinite(ts)) recentPlayed.set(id, ts);
   }
 } catch {
   // A damaged cache can be rebuilt from downloaded files and the catalog.
@@ -593,21 +602,56 @@ function filters(options, selected, set) {
 
 /* ------------------------------------------------------------------- covers */
 
+function rememberOptionsLocal(id, options) {
+  if (!Array.isArray(options) || !options.length) return;
+  cachedOptionsMap.delete(id);
+  cachedOptionsMap.set(id, options);
+  while (cachedOptionsMap.size > 80) {
+    const oldest = [...cachedOptionsMap.keys()].find((k) => !filesByGame[k] && !favorites.has(k)) ?? cachedOptionsMap.keys().next().value;
+    cachedOptionsMap.delete(oldest);
+  }
+  try { localStorage.setItem("trainerdock.optionsCache.v1", JSON.stringify([...cachedOptionsMap])); } catch {}
+}
+
+function markRecentPlayed(id) {
+  recentPlayed.delete(id);
+  recentPlayed.set(id, Date.now());
+  while (recentPlayed.size > 16) recentPlayed.delete(recentPlayed.keys().next().value);
+  try { localStorage.setItem("trainerdock.recentPlayed.v1", JSON.stringify([...recentPlayed])); } catch {}
+}
+
 function cover(trainer, ratioClass = "") {
   const wrap = h("div", "cover-wrap " + ratioClass);
+  const src = trainer.cover;
+  if (src && resolvedCovers.has(src)) {
+    const image = el("img", "trainer-cover");
+    image.alt = "";
+    image.decoding = "async";
+    image.src = resolvedCovers.get(src);
+    wrap.append(image);
+    return wrap;
+  }
   const art = h("div", "cover-fallback", labelFor(trainer).slice(0, 2));
   wrap.append(art);
-  if (trainer.cover) {
-    const src = trainer.cover;
+  if (src) {
     if (!coverCache.has(src)) coverCache.set(src, invoke("cover_image", { url: src }).catch(() => null));
     void coverCache.get(src).then((data) => {
-      if (!data || !wrap.isConnected) return;
-      const image = el("img", "trainer-cover");
-      image.alt = "";
-      image.loading = "lazy";
-      image.decoding = "async";
-      image.src = data;
-      art.replaceWith(image);
+      if (!data) return;
+      resolvedCovers.set(src, data);
+      if (wrap.isConnected) {
+        const image = el("img", "trainer-cover");
+        image.alt = "";
+        image.loading = "lazy";
+        image.decoding = "async";
+        image.src = data;
+        art.replaceWith(image);
+      }
+      if (selection?.trainer.cover === src) {
+        const drawer = $("detail-drawer");
+        if (drawer && !drawer.querySelector(".drawer-ambient-glow")) {
+          drawer.prepend(h("div", { class: "drawer-ambient-glow", "aria-hidden": "true" }, h("img", { src: data, alt: "" })));
+        }
+      }
     });
   }
   return wrap;
@@ -680,7 +724,12 @@ function openTrainerMenu(event, trainer) {
     const file = preferredFile(trainer.id);
     const latest = updates.get(trainer.id);
     if (isRunning(file)) items.push({ label: "停止修改器", action: () => stopFile(trainer, file) });
-    else if (/\.exe$/i.test(file.name)) items.push({ label: "启动修改器", action: () => launchFile(trainer, file) });
+    else if (/\.exe$/i.test(file.name)) {
+      if (prefs?.gameExecutables?.[trainer.id]) {
+        items.push({ label: "启动游戏与修改器", action: () => launchTogether(trainer, file) });
+      }
+      items.push({ label: "启动修改器", action: () => launchFile(trainer, file) });
+    }
     else items.push({ label: "解压修改器", action: () => extractFile(trainer, file) });
     if (latest) items.push({ label: "更新到最新版", action: () => enqueueDownload(trainer, latest.key) });
     items.push({ label: "打开文件位置", action: () => invoke("show_local_file", fileArgs(trainer.id, file)) });
@@ -1018,8 +1067,24 @@ async function launchFile(trainer, file, panelMode) {
     panelMode = true;
   }
   const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), panelMode });
+  markRecentPlayed(trainer.id);
   notify("已启动 " + labelFor(trainer) + (result.elevated ? "（管理员）" : ""), "success");
   if (panelMode && selection?.trainer.id === trainer.id) await refreshTrainerPanel(selection);
+  setTimeout(pollRunning, 1500);
+}
+
+async function launchTogether(trainer, file) {
+  const panel = await invoke("trainer_panel", { id: trainer.id });
+  if (!panel) throw Error("后台启动仅适用于 Windows。");
+  void openDetails(trainer, null, "panel", file, panel);
+  if (needsAdmin(panel, file) && !panel.hostElevated) return;
+  if (!panel.session) {
+    const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), panelMode: true });
+    markRecentPlayed(trainer.id);
+    notify("已挂起 " + labelFor(trainer) + (result.elevated ? "（管理员）" : "") + "，正在启动游戏…", "success");
+  }
+  await invoke("launch_game", { id: trainer.id });
+  if (selection?.trainer.id === trainer.id) await refreshTrainerPanel(selection);
   setTimeout(pollRunning, 1500);
 }
 
@@ -1192,6 +1257,44 @@ function libraryRow(id) {
   return row;
 }
 
+function renderRecentStage() {
+  const recentIds = [...recentPlayed.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([id]) => id)
+    .filter((id) => filesByGame[id] && metadata.get(id))
+    .slice(0, 3);
+  if (!recentIds.length) return null;
+  const cards = recentIds.map((id) => {
+    const trainer = metadata.get(id);
+    const file = preferredFile(id);
+    const runningNow = trainerRunning(id);
+    const lastTs = recentPlayed.get(id);
+    const exeName = prefs?.gameExecutables?.[id];
+    const autoPreset = trainerPresets.get(id)?.auto;
+    const thumb = cover(trainer, "recent-thumb");
+    const glowSrc = trainer.cover ? resolvedCovers.get(trainer.cover) : null;
+    const primaryBtn = runningNow
+      ? button("进入面板", () => openDetails(trainer, null, "panel"), "primary", "game")
+      : file && /\.exe$/i.test(file.name) && exeName
+        ? button("双启开玩", () => launchTogether(trainer, file), "primary", "play")
+        : quickAction(trainer);
+    return h("div", { class: "recent-stage-card" + (runningNow ? " is-running" : ""), onclick: () => openDetails(trainer, null, runningNow ? "panel" : "options") },
+      glowSrc ? h("img", { class: "recent-stage-glow", src: glowSrc, alt: "", "aria-hidden": "true" }) : null,
+      thumb,
+      h("div", "recent-stage-info",
+        h("div", "recent-stage-title", labelFor(trainer)),
+        h("div", "recent-stage-meta",
+          runningNow ? h("span", "tag tag-green", "运行中") : h("span", null, "上次启动 · " + ago(lastTs)),
+          autoPreset ? h("span", "tag tag-neutral", "自动预设：" + autoPreset) : null)),
+      h("div", { class: "recent-stage-actions", onclick: (e) => e.stopPropagation() }, primaryBtn));
+  });
+  return h("div", "recent-stage",
+    h("div", "recent-stage-head",
+      h("strong", null, "最近使用 · 快速继续"),
+      h("span", "muted", "点击卡片查看详情，支持游戏与修改器一键联动启动")),
+    h("div", "recent-stage-grid", cards));
+}
+
 function renderLibrary() {
   const section = h("section", { class: "catalog-view", "aria-label": "库" });
   const scan = button(scanning ? "扫描中…" : "扫描本机游戏", () => scanGames(true), "primary", "search");
@@ -1219,6 +1322,10 @@ function renderLibrary() {
     seg, button("打开下载目录", () => invoke("open_downloads"), "ghost", "folder"), check, scan)));
   if (localError) section.append(empty(localError, button("重试", async () => { await refreshLibrary(); render(); }, "primary")));
   const filterInput = $("global-search").value.trim();
+  if (libraryFilter === "all" && !filterInput) {
+    const recentStage = renderRecentStage();
+    if (recentStage) section.append(recentStage);
+  }
   const visible = ids.filter((id) => {
     if (libraryFilter !== "all" && Boolean(filesByGame[id]) !== (libraryFilter === "owned")) return false;
     const trainer = metadata.get(id);
@@ -1598,7 +1705,8 @@ async function openDetails(trainer, trigger, tab = "options", panelFile = null, 
   if (selection?.trainer.id !== trainer.id || drawerTrigger?.closest("#detail-drawer")) {
     drawerTrigger = trigger || document.activeElement;
   }
-  selection = { trainer, tab, panelFile, panel, inline, returnScroll };
+  const cachedOpts = cachedOptionsMap.get(trainer.id);
+  selection = { trainer, tab, panelFile, panel, inline, returnScroll, options: cachedOpts };
   const drawer = $("detail-drawer");
   if (inline) {
     content.hidden = true;
@@ -1611,6 +1719,7 @@ async function openDetails(trainer, trigger, tab = "options", panelFile = null, 
   }
   renderDetails();
   $("detail-drawer").focus();
+  if (cachedOpts?.length && tab !== "files") void translateOptions(selection);
   await Promise.all([loadDetails(selection), refreshTrainerPanel(selection)]);
 }
 
@@ -1618,6 +1727,7 @@ async function loadDetails(current) {
   try {
     const data = await invoke("details", { id: current.trainer.id, includeHistory: true });
     metadata.set(data.trainer.id, data.trainer);
+    rememberOptionsLocal(data.trainer.id, data.options);
     if (selection !== current) return;
     current.trainer = data.trainer;
     current.history = data.history;
@@ -1689,7 +1799,8 @@ async function refreshTrainerPanel(current) {
   if (current.panel && panel && previous?.ready === next?.ready &&
       previous?.gameConnection === next?.gameConnection && previous?.background === next?.background &&
       previous?.rootId === next?.rootId && previous?.key === next?.key &&
-      current.panel.numLock === panel.numLock && current.panel.hostElevated === panel.hostElevated && !controlsChanged) return;
+      current.panel.numLock === panel.numLock && current.panel.hostElevated === panel.hostElevated &&
+      current.panel.antiCheat === panel.antiCheat && !controlsChanged) return;
   if (panel === current.panel && !controlsChanged) return;
   current.panel = panel;
   if (!sameSession || next?.gameConnection !== "connected") {
@@ -1770,14 +1881,19 @@ function detailActions(current, file) {
     latest ? action("更新", () => enqueueDownload(trainer, latest.key), "secondary", "up") : null,
     adminRequired
       ? action("以管理员身份重启", () => invoke("restart_elevated"), "primary", "shieldCheck")
-      : action("启动", () => {
+      : exeName
+        ? action("启动游戏 + 修改器", () => launchTogether(trainer, file), "primary", "game")
+        : null,
+    !adminRequired
+      ? action(exeName ? "仅启动修改器" : "启动", () => {
         if (current.tab !== "panel" && panel) setDrawerTab("panel");
         return launchFile(trainer, file, panel ? true : undefined);
-      }, "primary", "play"),
+      }, exeName ? "secondary" : "primary", "play")
+      : null,
     action("原窗口启动", async () => {
       await launchFile(trainer, file, false);
       await pollRunning();
-    }, "secondary")
+    }, "ghost")
   ];
 }
 
@@ -2012,6 +2128,7 @@ function trainerPanelTab(current, file) {
   }
 
   const pinnedSet = pinnedControls.get(trainer.id) || new Set();
+  const activeCount = shortcuts.filter((item) => item.checked === true).length;
   const catFilter = current.panelCategory || "all";
   const sorted = [...shortcuts].sort((a, b) => {
     const pa = pinnedSet.has(JSON.stringify([a.key, a.label]));
@@ -2019,6 +2136,7 @@ function trainerPanelTab(current, file) {
     return Number(pb) - Number(pa);
   }).filter((item) => {
     if (catFilter === "all") return true;
+    if (catFilter === "active") return item.checked === true;
     const field = JSON.stringify([item.key, item.label]);
     if (catFilter === "pinned") return pinnedSet.has(field);
     const name = translatedOptions.get(item.label) || item.label;
@@ -2080,30 +2198,37 @@ function trainerPanelTab(current, file) {
         button("免小键盘 (Alt+1~0)", () => applyCompactHotkeysFor(trainer.id, shortcuts, false), "secondary")))
     : null;
 
+  const antiCheatBanner = panel.antiCheat ? h("div", "panel-assist-banner warn",
+    h("span", null, "检测到游戏目录包含 " + panel.antiCheat + " 反作弊组件 — 请务必在单机离线或绕过反作弊模式下使用，切勿进入联机模式。")) : null;
+
   let presetsBar = null;
-  if (nativeControls.length && !waitingForGame) {
+  if (!waitingForGame) {
     const cfg = trainerPresets.get(trainer.id) || { auto: null, items: [] };
     const selectedName = current.selectedPreset && cfg.items.some((p) => p.name === current.selectedPreset)
       ? current.selectedPreset
       : (cfg.auto || cfg.items[0]?.name || "");
     current.selectedPreset = selectedName;
     const selectedPreset = cfg.items.find((p) => p.name === selectedName);
+    const statusBadge = h("div", "panel-conn-group",
+      h("span", "panel-conn-pill", h("i", "panel-conn-dot"), gameConnectionLabel(session)),
+      activeCount ? h("span", "tag tag-green", "已开启 " + activeCount + " 项") : null);
     presetsBar = h("div", "panel-presets-bar",
       h("div", "panel-presets-left",
-        cfg.items.length
+        statusBadge,
+        nativeControls.length ? (cfg.items.length
           ? selectControl(selectedName, cfg.items.map((p) => [p.name, p.name + (cfg.auto === p.name ? "（自动）" : "")]), (val) => {
             current.selectedPreset = val;
             renderDetails();
           }, "选择预设方案")
-          : h("span", { class: "muted", style: "font-size:12px" }, "预设方案：可将常用开关组合保存为一键方案"),
-        selectedPreset ? button("应用", () => applyPresetControls(current, selectedPreset, false), "primary", "check") : null,
-        selectedPreset ? button(cfg.auto === selectedPreset.name ? "取消自动" : "设为自动", () => {
+          : h("span", { class: "muted", style: "font-size:12px" }, "可将当前开启组合存为预设")) : null,
+        nativeControls.length && selectedPreset ? button("应用", () => applyPresetControls(current, selectedPreset, false), "primary", "check") : null,
+        nativeControls.length && selectedPreset ? button(cfg.auto === selectedPreset.name ? "取消自动" : "设为自动", () => {
           cfg.auto = cfg.auto === selectedPreset.name ? null : selectedPreset.name;
           trainerPresets.set(trainer.id, cfg);
           saveTrainerPresets();
           renderDetails();
         }, "ghost") : null,
-        selectedPreset ? iconButton("trash", "删除此预设", () => {
+        nativeControls.length && selectedPreset ? iconButton("trash", "删除此预设", () => {
           cfg.items = cfg.items.filter((p) => p.name !== selectedPreset.name);
           if (cfg.auto === selectedPreset.name) cfg.auto = null;
           trainerPresets.set(trainer.id, cfg);
@@ -2111,8 +2236,8 @@ function trainerPanelTab(current, file) {
           current.selectedPreset = cfg.items[0]?.name || "";
           renderDetails();
         }) : null),
-      h("div", "panel-presets-right",
-        button("保存当前为预设", () => openSavePresetModal(current, nativeControls), "secondary")));
+      nativeControls.length ? h("div", "panel-presets-right",
+        button("保存当前为预设", () => openSavePresetModal(current, nativeControls), "secondary")) : null);
   }
 
   const remapActions = h("div", "row-actions",
@@ -2124,6 +2249,7 @@ function trainerPanelTab(current, file) {
     filterBar = h("div", "panel-filter-bar",
       shortcuts.length >= 6 && !waitingForGame ? filters([
         ["all", "全部", shortcuts.length],
+        ["active", "已开启", activeCount || null],
         ["pinned", "★ 常用", pinnedSet.size || null],
         ["combat", "生存战斗"],
         ["items", "资源物品"],
@@ -2146,15 +2272,21 @@ function trainerPanelTab(current, file) {
       }, exeName ? "ghost" : "primary", "folder"),
       button("查看原窗口", () => invoke("set_trainer_panel_background", { id: trainer.id, background: false }), "secondary"))) : null;
 
+  const emptyCatText = catFilter === "pinned"
+    ? "点击功能左侧 ☆ 即可收藏置顶到常用区。"
+    : catFilter === "active"
+      ? "当前暂无已开启的修改项。"
+      : "该分类下暂无功能项。";
+
   return h("section", { class: "trainer-panel", "aria-label": "修改器控制面板" },
+    antiCheatBanner,
     elevationBanner,
     numlockBanner,
     waitBanner,
-    waitingForGame ? null : h("p", { class: "trainer-panel-connected", role: "status" }, gameConnectionLabel(session)),
     presetsBar,
     filterBar,
     rows.length ? h("ul", { class: "trainer-shortcuts" }, rows)
-      : h("p", { class: "muted", style: "padding:18px 0;text-align:center" }, catFilter === "pinned" ? "点击功能左侧 ☆ 即可收藏置顶到常用区。" : "该分类下暂无功能项。"));
+      : h("p", { class: "muted", style: "padding:18px 0;text-align:center" }, emptyCatText));
 }
 
 function panelRowFeedback(current, field) {
@@ -2204,10 +2336,21 @@ function panelKeyButtons(id, key, label, name, action) {
     onclick: () => action.click()
   }, shortcut) : null;
   const edit = h("button", {
-    class: "kbd-btn", type: "button", title: "更改快捷键", "aria-label": "更改 " + name + " 的快捷键",
+    class: "kbd-btn kbd-edit", type: "button", title: "更改快捷键", "aria-label": "更改 " + name + " 的快捷键",
     onclick: () => openHotkeyBindModal(id, key, label, name)
   }, "改键");
   return h("span", "panel-key-buttons", execute, edit);
+}
+
+function stepNumericValue(raw, dir) {
+  const num = Number.parseFloat(String(raw).trim());
+  if (!Number.isFinite(num)) return raw;
+  const hasDecimal = String(raw).includes(".");
+  const abs = Math.abs(num);
+  const delta = hasDecimal ? 0.5 : abs >= 10000 ? 1000 : abs >= 1000 ? 100 : abs >= 100 ? 10 : 1;
+  let next = num + dir * delta;
+  if (num >= 0 && next < (hasDecimal ? 0.1 : 0)) next = hasDecimal ? 0.1 : 0;
+  return hasDecimal ? String(Math.round(next * 100) / 100) : String(Math.round(next));
 }
 
 function trainerNativeControl(current, { name, key, label, checked, enabled, value }) {
@@ -2261,7 +2404,24 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
       if (input.value === value) drafts.delete(field);
       else drafts.set(field, input.value);
     };
-    const form = h("form", "trainer-value-editor", input);
+    const stepBtn = (symbol, dir, aria) => h("button", {
+      class: "num-step-btn",
+      type: "button",
+      disabled,
+      title: aria,
+      "aria-label": aria,
+      onclick: () => {
+        const nextVal = stepNumericValue(input.value, dir);
+        input.value = nextVal;
+        if (input.value === value) drafts.delete(field);
+        else drafts.set(field, input.value);
+        if (isSwitch && checked) void send({ value: input.value });
+      }
+    }, symbol);
+    const form = h("form", "trainer-value-editor",
+      stepBtn("−", -1, "减小 " + name),
+      input,
+      stepBtn("+", 1, "增大 " + name));
     form.onsubmit = (event) => {
       event.preventDefault();
       if (!isSwitch || drafts.has(field)) void send({ value: input.value });
@@ -2311,7 +2471,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     }
   }, pinned ? "★" : "☆");
   const kbdNode = panelKeyButtons(current.trainer.id, key, label, name, action);
-  return h("li", "trainer-shortcut trainer-shortcut-native",
+  return h("li", "trainer-shortcut trainer-shortcut-native" + (checked === true ? " is-active" : ""),
     h("div", "trainer-shortcut-head", pinBtn, h("span", "trainer-shortcut-name", name)),
     kbdNode,
     controls,
@@ -2501,9 +2661,13 @@ function renderDetails() {
     iconButton("external", "打开官网原帖", () => invoke("open_source", { id: trainer.id }), "secondary"),
     iconButton("x", inline ? "返回" + pages[view][0] + " (Esc)" : "关闭 (Esc)", () => closeDetails(), "secondary"));
   art.style.position = "relative";
+  const titleLabel = labelFor(trainer);
+  const ambientSrc = trainer.cover ? resolvedCovers.get(trainer.cover) : null;
+  const ambient = ambientSrc ? h("div", { class: "drawer-ambient-glow", "aria-hidden": "true" }, h("img", { src: ambientSrc, alt: "" })) : null;
   const hero = h("div", "drawer-hero", art, heroActions);
   const title = h("div", "drawer-title", h("div", { style: "min-width:0" },
-    h("h2", null, labelFor(trainer)),
+    h("h2", null, titleLabel),
+    titleLabel !== trainer.title ? h("p", "drawer-subtitle-en", trainer.title) : null,
     h("div", "badges-row", h("span", "tag " + statusClass, statusLabel),
       trainer.gameVersion ? h("span", "tag tag-neutral", "游戏 " + trainer.gameVersion) : null,
       trainer.updated ? h("span", "tag tag-neutral", "更新 " + trainer.updated) : null,
@@ -2536,7 +2700,7 @@ function renderDetails() {
   const panelFocus = activeTab && drawer.contains(document.activeElement) ? document.activeElement : null;
   const focusedShortcut = panelFocus?.dataset.shortcut;
   const caret = panelFocus instanceof HTMLInputElement ? [panelFocus.selectionStart, panelFocus.selectionEnd] : null;
-  drawer.replaceChildren(hero, title, tabs, body);
+  drawer.replaceChildren(ambient, hero, title, tabs, body);
   if (focusedFavorite) {
     favorite.focus({ preventScroll: true });
   } else if (focusedTab) {

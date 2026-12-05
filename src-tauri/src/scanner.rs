@@ -220,6 +220,29 @@ pub fn steam_app_id(exe: &std::path::Path) -> Option<u32> {
     None
 }
 
+/// Checks whether a linked game executable sits inside an installation with
+/// common kernel/online anti-cheat components so the UI can warn players.
+pub fn detect_anti_cheat(exe: &std::path::Path) -> Option<&'static str> {
+    for dir in exe.ancestors().skip(1).take(3) {
+        for marker in [
+            "EasyAntiCheat",
+            "EasyAntiCheat_EOS",
+            "start_protected_game.exe",
+            "EasyAntiCheat_x64.dll",
+        ] {
+            if dir.join(marker).exists() {
+                return Some("Easy Anti-Cheat");
+            }
+        }
+        for marker in ["BattlEye", "BEService_x64.exe", "BELauncher.ini"] {
+            if dir.join(marker).exists() {
+                return Some("BattlEye");
+            }
+        }
+    }
+    None
+}
+
 #[cfg(any(windows, test))]
 fn xml_attr<'a>(tag: &'a str, attr: &str) -> Option<&'a str> {
     let needle = format!("{attr}=\"");
@@ -297,6 +320,18 @@ mod tests {
             None
         );
         assert_eq!(steam_app_id(&lib.path().join("Test Game/game.exe")), None);
+    }
+
+    #[test]
+    fn detects_anti_cheat_markers_in_parent_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("Game/Binaries/Win64");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("Game-Win64-Shipping.exe");
+        std::fs::write(&exe, b"").unwrap();
+        assert_eq!(detect_anti_cheat(&exe), None);
+        std::fs::create_dir(dir.path().join("Game/EasyAntiCheat")).unwrap();
+        assert_eq!(detect_anti_cheat(&exe), Some("Easy Anti-Cheat"));
     }
 
     #[test]

@@ -564,6 +564,7 @@ struct PanelInfo {
     requires_admin: bool,
     host_elevated: bool,
     num_lock: bool,
+    anti_cheat: Option<&'static str>,
     session: Option<panel::Session>,
 }
 
@@ -574,15 +575,19 @@ async fn trainer_panel(id: u64, app: AppHandle) -> Result<Option<PanelInfo>, Str
     }
     let profile = panel::profile(id);
     blocking(move || {
+        let store = app.state::<Store>();
+        let anti_cheat = store
+            .game_executable(id)
+            .as_deref()
+            .and_then(scanner::detect_anti_cheat);
         Ok(Some(PanelInfo {
             version_key: profile.map(|profile| profile.version_key),
             title: profile.map(|profile| profile.title),
             requires_admin: profile.is_some_and(|profile| profile.requires_admin),
             host_elevated: system::is_elevated(),
             num_lock: panel::num_lock_enabled(),
-            session: app
-                .state::<panel::Panel>()
-                .session(id, app.state::<Store>().inner())?,
+            anti_cheat,
+            session: app.state::<panel::Panel>().session(id, store.inner())?,
         }))
     })
     .await
