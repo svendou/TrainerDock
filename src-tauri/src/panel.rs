@@ -85,6 +85,16 @@ struct Chord {
     key: ChordKey,
 }
 
+impl Chord {
+    fn safe_in_number_field(self) -> bool {
+        matches!(self.key, ChordKey::Function(_))
+            || (self.ctrl
+                && !self.alt
+                && !self.shift
+                && matches!(self.key, ChordKey::Char('0'..='9')))
+    }
+}
+
 fn parse_chord(raw_key: &str) -> Option<Chord> {
     let normalized = raw_key.replace("数字键", "Num").replace("數字鍵", "Num");
     let mut chord = Chord {
@@ -221,6 +231,16 @@ mod tests {
         assert_eq!(parse_chord("Ctrl+F12").unwrap().key, ChordKey::Function(12));
         assert!(parse_chord("Ctrl+Alt+Delete").is_none());
         assert!(parse_chord("Alt+Alt+1").is_none());
+    }
+
+    #[test]
+    fn distinguishes_shortcuts_that_can_edit_a_focused_number() {
+        for key in ["Ctrl+Num 4", "Ctrl+4", "F8"] {
+            assert!(parse_chord(key).unwrap().safe_in_number_field());
+        }
+        for key in ["Num 4", "Num +", "Alt+Num 4", "Ctrl+Delete", "Ctrl+V"] {
+            assert!(!parse_chord(key).unwrap().safe_in_number_field());
+        }
     }
 }
 
@@ -678,10 +698,18 @@ mod windows {
             let foreground = unsafe { GetForegroundWindow() };
             let mut foreground_pid = 0;
             unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
-            if foreground_pid == self.pid {
+            if foreground_pid == self.pid && !chord.safe_in_number_field() {
                 if let Some(button) = button {
-                    unsafe { button.SetFocus() }
-                        .map_err(|_| "无法将焦点移出原修改器的数值输入框。")?;
+                    if unsafe { button.SetFocus() }.is_err() {
+                        if unsafe { GetForegroundWindow() } == foreground {
+                            unsafe { SetForegroundWindow(host) };
+                        }
+                        if unsafe { GetForegroundWindow() } != host {
+                            return Err(
+                                "快捷键尚未发送。请切回 TrainerDock，再点一次该功能。".into()
+                            );
+                        }
+                    }
                 }
             }
             if !self.accepts_panel_input(host, store) {

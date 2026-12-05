@@ -2158,6 +2158,11 @@ function panelRowFeedback(current, field) {
   paint(node, messages.get(field));
   return {
     node,
+    clear() {
+      messages.delete(field);
+      const live = selection === current && liveNode();
+      if (live) paint(live, null);
+    },
     show(text, error = false) {
       const session = current.panel?.session;
       if (selection !== current || !session) return;
@@ -2204,22 +2209,34 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
   const controls = h("div", "trainer-native-actions");
   const send = async (changes) => {
     if (!enabled || pending.has(field)) return;
+    let switchUpdated = false;
+    const session = current.panel.session;
     pending.add(field);
     for (const node of controls.querySelectorAll("button")) node.disabled = true;
     const keyButton = kbdNode.querySelector(".panel-key-action");
     if (keyButton) keyButton.disabled = true;
     try {
       const result = await invoke("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
+      const active = current.panel?.session;
+      if (selection !== current || !active || active.rootId !== session.rootId || active.key !== session.key) return;
       if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
-      if (result.checked !== null) feedback.show(result.checked ? "已开启" : "已关闭");
-      else if (result.value !== null) feedback.show((isSwitch ? "已保存 " : "已发送应用指令，数值 ") + result.value);
+      if (typeof result.checked === "boolean") {
+        const row = current.nativeControls?.find((item) => item.key === key && item.label === label);
+        if (row) {
+          row.checked = result.checked;
+          switchUpdated = true;
+        }
+        feedback.clear();
+      } else if (result.value !== null) {
+        feedback.show((isSwitch ? "已保存 " : "已发送应用指令，数值 ") + result.value);
+      }
     } catch (error) {
       feedback.show(String(error), true);
     } finally {
       pending.delete(field);
       for (const node of controls.querySelectorAll("button")) node.disabled = !enabled;
       if (keyButton) keyButton.disabled = !enabled;
-      if (!controls.isConnected && selection === current) renderDetails();
+      if ((switchUpdated || !controls.isConnected) && selection === current) renderDetails();
       if (selection === current) await refreshTrainerPanel(current);
     }
   };

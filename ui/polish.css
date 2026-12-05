@@ -895,8 +895,8 @@ table.data-table tr { transition: background .12s; }
 }
 .trainer-switch-track::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--text-secondary); }
 .trainer-switch[role="switch"] .trainer-switch-track { justify-items: start; padding-inline: 3px; }
-.trainer-switch[aria-checked="true"] .trainer-switch-track { justify-items: end; background: var(--green-soft); border-color: var(--green); }
-.trainer-switch[aria-checked="true"] .trainer-switch-track::after { background: var(--green); }
+.trainer-switch[aria-checked="true"] .trainer-switch-track { justify-items: end; background: var(--accent); border-color: var(--accent); }
+.trainer-switch[aria-checked="true"] .trainer-switch-track::after { background: var(--accent-ink); }
 .trainer-switch:not(:disabled):hover .trainer-switch-track { border-color: var(--text-secondary); }
 .trainer-switch:not(:disabled):active .trainer-switch-track::after { transform: scale(.8); }
 .trainer-panel-feedback { grid-column: 1 / -1; margin: 0; font-size: 12px; overflow-wrap: anywhere; }

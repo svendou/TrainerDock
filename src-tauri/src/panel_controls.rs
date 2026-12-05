@@ -284,14 +284,22 @@ pub(super) fn apply(
     unsafe {
         if let Some(value) = value {
             let number = row.number.as_ref().ok_or("该功能没有可编辑的数值。")?;
-            number
-                .SetValue(&BSTR::from(value))
-                .map_err(|_| "原修改器无法写入该数值。")?;
+            // Writing even an unchanged value can focus the trainer's editor.
+            let requested = value.parse::<f64>().ok();
+            let existing = number
+                .CurrentValue()
+                .ok()
+                .and_then(|v| v.to_string().parse::<f64>().ok());
+            if existing != requested {
+                number
+                    .SetValue(&BSTR::from(value))
+                    .map_err(|_| "原修改器无法写入该数值。")?;
+            }
             let actual = number
                 .CurrentValue()
                 .map_err(|_| "无法确认修改器写入的数值。")?;
             let actual = actual.to_string();
-            if actual.parse::<f64>().ok() != value.parse::<f64>().ok() {
+            if actual.parse::<f64>().ok() != requested {
                 return Err("原修改器拒绝了该数值。".into());
             }
             result.value = Some(actual);
