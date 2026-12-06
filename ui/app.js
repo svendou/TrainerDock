@@ -1254,6 +1254,9 @@ async function launchTogether(trainer, file) {
     if (selection?.trainer.id === id) setDrawerTab("panel");
     else void openDetails(trainer, null, "panel", file, panel);
     if (needsAdmin(panel, file) && !panel.hostElevated) return;
+    if (!panel.session || panel.session.gameConnection === "waitingForGame") {
+      await invoke("backup_before_game_launch", { id });
+    }
     if (!panel.session) {
       clearGameLaunch(id);
       await invoke("launch_trainer", { ...fileArgs(id, file), panelMode: true });
@@ -1947,6 +1950,32 @@ function openOverlayShortcutModal() {
   setTimeout(() => box.focus(), 30);
 }
 
+function overlayTransparencyControl(transparency) {
+  const range = h("input", { type: "range", min: 0, max: 25, step: 1, "aria-label": "悬浮窗透明度" });
+  range.value = transparency ?? 16;
+  const amount = h("span", { class: "mono", "aria-hidden": "true" });
+  function show() {
+    amount.textContent = range.value + "%";
+    range.setAttribute("aria-valuetext", amount.textContent);
+  }
+  show();
+  range.oninput = show;
+  range.onchange = async () => {
+    range.disabled = true;
+    try {
+      await saveOptions({ overlayTransparency: Number(range.value) });
+      syncChannel?.postMessage({ type: "settings-changed" });
+    } catch (error) {
+      range.value = prefs?.options?.overlayTransparency ?? 16;
+      notify(String(error), "error");
+    } finally {
+      show();
+      range.disabled = false;
+    }
+  };
+  return h("label", "overlay-transparency", range, amount);
+}
+
 function renderSettings() {
   const section = h("section", { "aria-label": pages.settings[0] });
   section.append(pageHeader("应用设置", "自定义外观主题、启动自动化行为与网络代理连接"));
@@ -2007,6 +2036,7 @@ function renderSettings() {
           await applyTheme(document.body.classList.contains("theme-light"));
           syncChannel?.postMessage({ type: "settings-changed" });
         })),
+      settingsRow("悬浮窗透明度", null, overlayTransparencyControl(options.overlayTransparency)),
       settingsRow("关闭窗口时", "选择点击右上角关闭按钮时的默认动作。", selectControl(options.closeBehavior ?? "ask",
         [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时"))),
@@ -2148,6 +2178,7 @@ function setDrawerTab(tab) {
   renderDetails();
   renderActiveSessionBar();
   if (tab === "panel") void refreshTrainerPanel(current);
+  if (tab === "saves") { void refreshSaves(current); return; }
   if (tab !== "files" && !current.translationAttempted) void translateOptions(current);
 }
 
@@ -3042,6 +3073,95 @@ function filesTab(current) {
     !rows.length || historyError ? h("p", { class: "muted", role: "status" }, message) : null);
 }
 
+function saveVersion(version) {
+  return "v" + String(version).padStart(4, "0");
+}
+
+async function runSaveOperation(current, command, args = {}, message) {
+  if (current.saveBusy) return;
+  current.saveBusy = true;
+  current.saveError = "";
+  if (selection === current && current.tab === "saves") renderDetails();
+  try {
+    current.saves = await invoke(command, { id: current.trainer.id, ...args });
+    if (message) notify(message, "success");
+  } catch (error) {
+    current.saveError = String(error);
+  } finally {
+    current.saveBusy = false;
+    if (selection === current && current.tab === "saves") renderDetails();
+  }
+}
+
+function refreshSaves(current) {
+  return runSaveOperation(current, "save_status");
+}
+
+function savesTab(current) {
+  const state = current.saves;
+  if (!state) {
+    return h("section", "detail-downloads",
+      h("p", { class: "muted", role: "status" }, current.saveError || "正在读取存档备份…"),
+      current.saveError ? button("重试", () => refreshSaves(current)) : null);
+  }
+  const config = state.settings;
+  const busy = Boolean(current.saveBusy);
+  const directory = config?.directory || "请先选择这款游戏的存档目录。";
+  const action = (label, run, variant = "secondary", ico = null) => {
+    const node = button(label, run, variant, ico);
+    node.disabled = busy;
+    return node;
+  };
+  const create = () => {
+    const note = h("input", { class: "text-input", type: "text", maxlength: 120,
+      placeholder: "备注（可选）", "aria-label": "备份备注" });
+    openModal({
+      title: "新建存档备份",
+      body: note,
+      footer: [button("取消", closeModal, "ghost"), button("创建备份", () => {
+        closeModal();
+        return runSaveOperation(current, "create_save_backup", { note: note.value }, "存档已备份。");
+      }, "primary")]
+    });
+  };
+  const restore = async (snapshot) => {
+    const version = saveVersion(snapshot.version);
+    if (await confirmDialog("恢复 " + version + "？", "请先完全退出游戏。恢复前会为当前存档创建一份保护快照。", "恢复存档", true)) {
+      await runSaveOperation(current, "restore_save_backup", { version: snapshot.version }, "已恢复 " + version + "。");
+    }
+  };
+  const auto = config ? toggle(config.autoBackup, "启动游戏与修改器前自动备份",
+    (enabled) => runSaveOperation(current, "set_auto_save_backup", { enabled })) : null;
+  if (auto) auto.querySelector("input").disabled = busy;
+  const gameId = current.trainer.id;
+  const kinds = { manual: "手动备份", automatic: "启动前备份", beforeRestore: "恢复前保护" };
+  const snapshots = state.snapshots.map(snapshot => {
+    const version = saveVersion(snapshot.version);
+    return h("div", "file-card save-entry",
+      detailVersionHeading(version + (snapshot.note ? " · " + snapshot.note : ""), fmtTime(snapshot.created), fmtBytes(snapshot.bytes)),
+      h("div", "row-actions",
+        h("span", "tag tag-neutral", kinds[snapshot.kind] || "存档备份"),
+        config && state.gameLinked ? action("恢复", () => restore(snapshot)) : null));
+  });
+  return h("section", { class: "detail-downloads", "aria-label": "存档备份" },
+    h("div", "file-card",
+      h("strong", null, "存档目录"),
+      h("div", "muted save-path", directory),
+      h("div", "row-actions",
+        action(config ? "更改目录" : "选择目录", () => runSaveOperation(current, "choose_save_directory"), "secondary", "folder"),
+        config ? action("新建备份", create, "primary") : null,
+        action("打开备份位置", () => invoke("open_save_backups", { id: gameId }), "secondary")),
+      config ? h("div", "save-auto-row", h("span", null, "启动游戏 + 修改器前自动备份"), auto) : null),
+    config && snapshots.length && !state.gameLinked ? h("div", "panel-assist-banner",
+      h("span", null, "关联实际运行的游戏程序后即可恢复存档。"),
+      action("关联游戏程序", async () => {
+        prefs = await invoke("choose_game_executable", { id: gameId, reset: false });
+        await refreshSaves(current);
+      })) : null,
+    busy || current.saveError ? h("p", { class: "muted", role: "status" }, current.saveError || "正在处理存档…") : null,
+    snapshots.length ? snapshots : h("p", "muted", "暂无存档备份。"));
+}
+
 function renderDetails() {
   if (!selection) return;
   const { trainer, tab, inline } = selection;
@@ -3073,7 +3193,7 @@ function renderDetails() {
   const optionCount = selection.options?.length || trainer.options;
   const sections = [["options", "功能", optionCount]];
   if (selection.panel && (selection.panel.session || localFiles(trainer.id).length || tab === "panel")) sections.push(["panel", "控制面板"]);
-  sections.push(["files", "下载"]);
+  sections.push(["saves", "存档"], ["files", "下载"]);
   const tabs = h("div", { class: "drawer-tabs", role: "group", "aria-label": "详情内容" }, sections.map(([key, label, count]) => {
     const node = h("button", { class: "drawer-tab" + (tab === key ? " active" : ""), type: "button", "aria-pressed": String(tab === key), "data-detail-tab": key },
       label, count ? h("span", "drawer-tab-count", String(count)) : null);
@@ -3089,7 +3209,7 @@ function renderDetails() {
     renderOptionList(options, selection);
     body.append(options);
   } else {
-    body.append(activeTab ? trainerPanelTab(selection, file) : filesTab(selection));
+    body.append(tab === "saves" ? savesTab(selection) : activeTab ? trainerPanelTab(selection, file) : filesTab(selection));
   }
   drawer.classList.toggle("drawer-with-controls", body.firstElementChild?.matches(".trainer-panel") === true);
   const focusedFavorite = drawer.contains(document.activeElement) && document.activeElement.classList.contains("drawer-favorite");

@@ -158,7 +158,7 @@ button:disabled {
   flex-direction: column;
   border-radius: 14px;
   overflow: hidden;
-  background: var(--ov-bg);
+  background: rgb(21 23 28 / var(--ov-panel-opacity, 1));
   border: 1px solid var(--ov-border-strong);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
 }
@@ -710,7 +710,7 @@ button:disabled {
 .panel-action-copy[hidden] { display: none; }
 .panel-action-copy:hover { color: var(--ov-text); background: var(--ov-surface-hover); }
 
-body.acrylic-panel .ov-pod { background: rgba(18, 20, 24, .84); }
+body.acrylic-panel .ov-pod { background-color: rgb(18 20 24 / var(--ov-panel-opacity, .84)); }
 
 body.window-effects .ov-header {
   background: radial-gradient(ellipse 72% 120% at 36% 0%, color-mix(in srgb, var(--ov-accent) 20%, transparent), transparent 95%);

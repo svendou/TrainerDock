@@ -6,6 +6,7 @@ mod hotkeys;
 mod library;
 mod overlay;
 mod panel;
+mod saves;
 mod scanner;
 mod settings;
 mod system;
@@ -451,6 +452,162 @@ async fn choose_directory(
         state.set_directory(Some(folder))?;
     }
     state.preferences()
+}
+
+fn game_save_status(store: &Store, id: u64) -> Result<saves::Status, String> {
+    let directory = store.save_folder(id);
+    Ok(saves::Status {
+        settings: store.save_settings(id)?,
+        game_linked: store.game_executable(id).is_some_and(|path| path.is_file()),
+        snapshots: saves::list(&directory)?,
+        directory,
+    })
+}
+
+#[tauri::command]
+async fn save_status(id: u64, app: AppHandle) -> Result<saves::Status, String> {
+    blocking(move || game_save_status(&app.state::<Store>(), id)).await
+}
+
+#[tauri::command]
+async fn choose_save_directory(id: u64, app: AppHandle) -> Result<saves::Status, String> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择这款游戏的存档目录")
+        .blocking_pick_folder();
+    blocking(move || {
+        let state = app.state::<Store>();
+        if let Some(picked) = picked {
+            let _operation = app.state::<TrainerOperations>().inner().begin()?;
+            let directory = picked.into_path().map_err(download::disk_error)?;
+            let directory = saves::checked_source(&directory, state.install_dir(), false)?;
+            let auto_backup = state
+                .save_settings(id)?
+                .is_some_and(|old| old.directory == directory && old.auto_backup);
+            state.set_save_settings(
+                id,
+                saves::SaveSettings {
+                    directory,
+                    auto_backup,
+                },
+            )?;
+        }
+        game_save_status(&state, id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_auto_save_backup(
+    id: u64,
+    enabled: bool,
+    app: AppHandle,
+) -> Result<saves::Status, String> {
+    blocking(move || {
+        let _operation = app.state::<TrainerOperations>().inner().begin()?;
+        let state = app.state::<Store>();
+        let mut config = state.save_settings(id)?.ok_or("请先选择游戏存档目录。")?;
+        config.auto_backup = enabled;
+        state.set_save_settings(id, config)?;
+        game_save_status(&state, id)
+    })
+    .await
+}
+
+fn create_game_save(
+    state: &Store,
+    id: u64,
+    kind: saves::Kind,
+    note: &str,
+) -> Result<saves::Snapshot, String> {
+    let config = state.save_settings(id)?.ok_or("请先选择游戏存档目录。")?;
+    let source = saves::checked_source(&config.directory, state.install_dir(), false)?;
+    if source != config.directory {
+        return Err("存档目录已变更，请重新选择。".into());
+    }
+    saves::create(&state.save_folder(id), &source, kind, note)
+}
+
+#[tauri::command]
+async fn create_save_backup(
+    id: u64,
+    note: String,
+    app: AppHandle,
+) -> Result<saves::Status, String> {
+    blocking(move || {
+        let _operation = app.state::<TrainerOperations>().inner().begin()?;
+        let state = app.state::<Store>();
+        create_game_save(&state, id, saves::Kind::Manual, &note)?;
+        game_save_status(&state, id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn backup_before_game_launch(id: u64, app: AppHandle) -> Result<(), String> {
+    blocking(move || {
+        let _operation = app.state::<TrainerOperations>().inner().begin()?;
+        let state = app.state::<Store>();
+        if state
+            .save_settings(id)?
+            .is_some_and(|config| config.auto_backup)
+        {
+            create_game_save(&state, id, saves::Kind::Automatic, "")
+                .map_err(|error| format!("启动前备份失败。{error}"))?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn restore_save_backup(
+    id: u64,
+    version: u32,
+    app: AppHandle,
+) -> Result<saves::Status, String> {
+    blocking(move || {
+        let _operation = app.state::<TrainerOperations>().inner().begin()?;
+        let state = app.state::<Store>();
+        let config = state.save_settings(id)?.ok_or("请先选择游戏存档目录。")?;
+        let exe = state
+            .game_executable(id)
+            .filter(|path| path.is_file())
+            .ok_or("请先关联实际运行的游戏程序。")?;
+        let source = saves::checked_source(&config.directory, state.install_dir(), true)?;
+        if source != config.directory {
+            return Err("存档目录已变更，请重新选择。".into());
+        }
+        let game_closed = || {
+            if panel::game_image_is_running(&exe)
+                || app
+                    .state::<panel::Panel>()
+                    .active_session(&state)?
+                    .is_some_and(|running| {
+                        running.id == id
+                            && running.game_connection == panel::GameConnection::Connected
+                    })
+            {
+                return Err("请完全退出游戏后再恢复存档。".into());
+            }
+            Ok(())
+        };
+        game_closed()?;
+        saves::restore(&state.save_folder(id), &source, version, game_closed)?;
+        game_save_status(&state, id)
+    })
+    .await
+}
+
+#[tauri::command]
+fn open_save_backups(id: u64, app: AppHandle, state: State<'_, Store>) -> Result<(), String> {
+    let folder = state.save_folder(id);
+    std::fs::create_dir_all(&folder).map_err(download::disk_error)?;
+    app.opener()
+        .open_path(folder.to_string_lossy().into_owned(), None::<&str>)
+        .map_err(download::disk_error)
 }
 
 #[tauri::command]
@@ -1020,6 +1177,14 @@ fn main() {
             #[cfg(windows)]
             apply_trainer_panel_control,
             search,
+            save_status,
+            choose_save_directory,
+            set_auto_save_backup,
+            create_save_backup,
+            backup_before_game_launch,
+            #[cfg(windows)]
+            restore_save_backup,
+            open_save_backups,
             scan_games,
             launch_trainer,
             running_processes,

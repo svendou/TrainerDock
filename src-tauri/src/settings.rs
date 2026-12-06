@@ -45,6 +45,7 @@ pub struct Options {
     pub notify_updates: bool,
     pub auto_stop_trainer: bool,
     pub visual_effects: bool,
+    pub overlay_transparency: u8,
     pub overlay_enabled: bool,
     pub auto_show_overlay: bool,
     pub overlay_shortcut: String,
@@ -60,6 +61,7 @@ impl Default for Options {
             notify_updates: true,
             auto_stop_trainer: true,
             visual_effects: true,
+            overlay_transparency: 16,
             overlay_enabled: true,
             auto_show_overlay: true,
             overlay_shortcut: "Alt+`".into(),
@@ -71,6 +73,7 @@ impl Default for Options {
 impl Options {
     fn normalized(mut self) -> Self {
         self.max_concurrent = self.max_concurrent.clamp(1, 5);
+        self.overlay_transparency = self.overlay_transparency.min(25);
         self.overlay_shortcut = crate::hotkeys::parse_global_shortcut(&self.overlay_shortcut)
             .map(|(_, _, canonical)| canonical)
             .unwrap_or_else(|_| "Alt+`".into());
@@ -98,6 +101,8 @@ pub struct Settings {
     pub hotkey_bindings: BTreeMap<u64, Vec<HotkeyBinding>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     overlay_positions: BTreeMap<u64, OverlayPosition>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    save_games: BTreeMap<u64, crate::saves::SaveSettings>,
     pub options: Options,
 }
 
@@ -108,6 +113,7 @@ pub struct Runtime {
 
 pub struct Store {
     data_dir: PathBuf,
+    install_dir: PathBuf,
     default_downloads: PathBuf,
     legacy_downloads: PathBuf,
     runtime: Mutex<Runtime>,
@@ -215,6 +221,7 @@ impl Store {
         };
         Ok(Self {
             data_dir,
+            install_dir: install_dir.to_owned(),
             default_downloads: install_dir.join("download"),
             legacy_downloads: legacy.join("downloads"),
             runtime: Mutex::new(Runtime { settings, client }),
@@ -356,6 +363,28 @@ impl Store {
         self.modify(|settings| {
             settings.overlay_positions.insert(id, position);
         })
+    }
+
+    pub fn install_dir(&self) -> &Path {
+        &self.install_dir
+    }
+
+    pub fn save_settings(&self, id: u64) -> Result<Option<crate::saves::SaveSettings>, String> {
+        Ok(self.access()?.settings.save_games.get(&id).cloned())
+    }
+
+    pub fn set_save_settings(
+        &self,
+        id: u64,
+        config: crate::saves::SaveSettings,
+    ) -> Result<(), String> {
+        self.modify(|settings| {
+            settings.save_games.insert(id, config);
+        })
+    }
+
+    pub fn save_folder(&self, id: u64) -> PathBuf {
+        self.install_dir.join("games").join(id.to_string())
     }
 
     pub fn set_options(&self, options: Options) -> Result<(), String> {

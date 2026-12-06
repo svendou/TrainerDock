@@ -39,6 +39,8 @@ async function checkTrainer(context, row) {
   const numeric = row.value != null;
   const switching = typeof row.checked === "boolean";
   let running = !legacy;
+  let transparency = 16;
+  const backups = { directory: "TrainerDock/games/42", gameLinked: true, settings: null, snapshots: [] };
   const extra = numeric ? { ...row, key: "F4", label: "编辑材料数量" } : null;
   const requests = [];
   const overlayRequests = [];
@@ -51,7 +53,24 @@ async function checkTrainer(context, row) {
   });
   await context.exposeBinding("fixtureInvoke", async (_, cmd, args) => {
     switch (cmd) {
-      case "get_settings": return { version: "test-client", options: { overlayEnabled: true }, gameExecutables: { 42: "game.exe" } };
+      case "get_settings": return { version: "test-client", options: { overlayEnabled: true, overlayTransparency: transparency }, gameExecutables: { 42: "game.exe" } };
+      case "save_options":
+        transparency = args.options.overlayTransparency;
+        return { version: "test-client", options: args.options, gameExecutables: { 42: "game.exe" } };
+      case "save_status": return backups;
+      case "choose_save_directory":
+        backups.settings = { directory: "Example/Saved/SaveGames", autoBackup: false };
+        return backups;
+      case "create_save_backup":
+        backups.snapshots = [{ version: 1, kind: "manual", created: 1, bytes: 84, note: args.note }];
+        return backups;
+      case "set_auto_save_backup":
+        backups.settings.autoBackup = args.enabled;
+        return backups;
+      case "restore_save_backup":
+        assert.equal(args.version, 1);
+        backups.snapshots.unshift({ version: 2, kind: "beforeRestore", created: 2, bytes: 86, note: "恢复 v0001 前" });
+        return backups;
       case "active_panel_session": return running ? session : null;
       case "trainer_panel": return { session, hostElevated: true, numLock: true };
       case "trainer_panel_controls": return legacy ? [] : extra ? [row, extra] : [row];
@@ -249,4 +268,23 @@ async function checkTrainer(context, row) {
   await overlay.locator("#ov-orb").click();
   await input.waitFor();
   assert.equal(await input.inputValue(), "315");
+
+  await main.locator('[data-detail-tab="saves"]').click();
+  await main.getByRole("button", { name: "选择目录" }).click();
+  await main.getByRole("button", { name: "新建备份" }).click();
+  await main.getByRole("textbox", { name: "备份备注" }).fill("Boss 前");
+  await main.getByRole("button", { name: "创建备份" }).click();
+  await main.getByText("v0001 · Boss 前", { exact: true }).waitFor();
+  await main.locator(".save-auto-row label.switch").click();
+  await main.waitForFunction(() => selection.saves?.settings.autoBackup === true);
+  await main.getByRole("button", { name: "恢复", exact: true }).click();
+  await main.getByRole("button", { name: "恢复存档", exact: true }).click();
+  await main.getByText("恢复前保护", { exact: true }).waitFor();
+
+  await main.locator('[data-tab="settings"]').click();
+  const slider = main.getByRole("slider", { name: "悬浮窗透明度" });
+  await slider.fill("25");
+  await main.waitForFunction(() => prefs.options.overlayTransparency === 25);
+  await overlay.waitForFunction(() => document.getElementById("ov-pod").style.getPropertyValue("--ov-panel-opacity") === "0.75");
+  assert.equal(await overlay.locator("#ov-pod").evaluate(el => Number(getComputedStyle(el).opacity)), 1);
 }

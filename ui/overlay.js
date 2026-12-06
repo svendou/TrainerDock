@@ -499,6 +499,8 @@ function updateCoverLight() {
 function syncMaterial() {
   const effects = prefs?.options?.visualEffects !== false && !materialQueries.some(query => query.matches);
   document.body.classList.toggle("window-effects", effects);
+  const transparency = materialQueries.some(query => query.matches) ? 0 : Math.min(25, prefs?.options?.overlayTransparency ?? 16);
+  $("ov-pod").style.setProperty("--ov-panel-opacity", String(1 - transparency / 100));
   updateCoverLight();
   const pod = $("ov-pod");
   const expanded = overlayVisible && !collapsed && !closing && !document.hidden;

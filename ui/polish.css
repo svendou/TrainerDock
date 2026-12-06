@@ -1758,3 +1758,15 @@ body.theme-light.window-effects .window-header {
 @media (forced-colors: active) {
   body.window-effects .window-header { background-image: none; }
 }
+
+.overlay-transparency, .save-auto-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.overlay-transparency input { width: min(164px, 35vw); accent-color: var(--accent); }
+.overlay-transparency span { min-width: 3ch; text-align: right; }
+.save-auto-row { justify-content: space-between; }
+.save-path { overflow-wrap: anywhere; }
+.save-entry { flex-direction: row; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+.save-entry strong { overflow-wrap: anywhere; }
