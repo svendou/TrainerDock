@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrainerDock 悬浮控制舱</title>
+  <link rel="stylesheet" href="overlay.css" />
+  <script src="aliases.js" defer></script>
+  <script src="game-titles.js" defer></script>
+  <script src="overlay.js" defer></script>
+</head>
+<body>
+  <div class="ov-root" id="ov-root">
+    <div class="ov-capsule" id="ov-capsule" hidden>
+      <div class="ov-cap-drag" id="ov-cap-drag" data-tauri-drag-region>
+        <span class="ov-dot" id="ov-cap-dot" data-tauri-drag-region></span>
+        <span class="ov-cap-title" id="ov-cap-title" data-tauri-drag-region>TrainerDock</span>
+        <span class="ov-badge" id="ov-cap-badge" data-tauri-drag-region hidden></span>
+      </div>
+      <div class="ov-cap-actions">
+        <button type="button" class="ov-cap-btn primary" id="ov-cap-expand" title="展开悬浮控制面板">展开</button>
+        <button type="button" class="ov-cap-btn icon" id="ov-cap-close" title="隐藏悬浮窗并回到游戏" aria-label="隐藏">✕</button>
+      </div>
+    </div>
+
+    <div class="ov-pod" id="ov-pod">
+      <header class="ov-header" data-tauri-drag-region>
+        <div class="ov-head-left" data-tauri-drag-region>
+          <span class="ov-dot" id="ov-head-dot" data-tauri-drag-region></span>
+          <div class="ov-head-titles" data-tauri-drag-region>
+            <strong id="ov-head-title" data-tauri-drag-region>悬浮控制舱</strong>
+            <span id="ov-head-sub" data-tauri-drag-region>准备就绪</span>
+          </div>
+        </div>
+        <div class="ov-head-actions">
+          <button type="button" class="ov-icon-btn" id="ov-btn-pin" title="切换失焦自动收起为小胶囊" aria-label="固定展开">📌</button>
+          <button type="button" class="ov-icon-btn" id="ov-btn-collapse" title="折叠为贴边小胶囊并回到游戏" aria-label="折叠为小胶囊">—</button>
+          <button type="button" class="ov-icon-btn" id="ov-btn-main" title="打开 TrainerDock 主窗口" aria-label="打开主窗口">↗</button>
+          <button type="button" class="ov-icon-btn close" id="ov-btn-hide" title="隐藏并回到游戏" aria-label="隐藏悬浮窗">✕</button>
+        </div>
+      </header>
+
+      <div class="ov-toolbar" id="ov-toolbar" hidden>
+        <div class="ov-pills" id="ov-pills" role="group" aria-label="筛选修改项"></div>
+        <input type="text" class="ov-search" id="ov-search" placeholder="筛选功能…" aria-label="筛选功能" maxlength="40" />
+      </div>
+
+      <div class="ov-presets" id="ov-presets" hidden></div>
+
+      <main class="ov-body" id="ov-body"></main>
+
+      <footer class="ov-footer">
+        <span class="ov-foot-hint" id="ov-foot-hint">按 Alt + ~ 呼出或收起回游戏</span>
+        <button type="button" class="ov-back-game" id="ov-btn-back">回游戏</button>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>

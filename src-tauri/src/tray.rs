@@ -10,6 +10,13 @@ fn build_menu<M: Manager<tauri::Wry>>(
     manager: &M,
     running: Option<(String, bool)>,
 ) -> tauri::Result<Menu<tauri::Wry>> {
+    let overlay = MenuItem::with_id(
+        manager,
+        "tray-overlay",
+        "游戏内悬浮小窗",
+        true,
+        None::<&str>,
+    )?;
     let open = MenuItem::with_id(manager, "tray-open", "打开 TrainerDock", true, None::<&str>)?;
     let quit = MenuItem::with_id(manager, "tray-quit", "退出程序", true, None::<&str>)?;
     if let Some((title, in_background)) = running {
@@ -39,10 +46,11 @@ fn build_menu<M: Manager<tauri::Wry>>(
             None::<&str>,
         )?;
         let sep = PredefinedMenuItem::separator(manager)?;
-        let items: [&dyn IsMenuItem<tauri::Wry>; 6] = [&status, &toggle, &stop, &sep, &open, &quit];
+        let items: [&dyn IsMenuItem<tauri::Wry>; 7] =
+            [&status, &overlay, &toggle, &stop, &sep, &open, &quit];
         Menu::with_items(manager, &items)
     } else {
-        let items: [&dyn IsMenuItem<tauri::Wry>; 2] = [&open, &quit];
+        let items: [&dyn IsMenuItem<tauri::Wry>; 3] = [&overlay, &open, &quit];
         Menu::with_items(manager, &items)
     }
 }
@@ -67,6 +75,9 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-open" => restore(app),
+            "tray-overlay" => {
+                let _ = crate::overlay::toggle(app, true);
+            }
             "tray-toggle-trainer" => {
                 let store = app.state::<crate::settings::Store>();
                 if let Ok(Some(active)) = app.state::<crate::panel::Panel>().active_session(&store)
@@ -86,9 +97,9 @@ pub fn setup(app: &App) -> tauri::Result<()> {
                     };
                     match app.state::<crate::panel::Panel>().stop_active() {
                         Ok(true) => {
-                            app.state::<crate::hotkeys::GlobalHotkeys>()
-                                .sync(&app, None, &[]);
+                            app.state::<crate::hotkeys::GlobalHotkeys>().refresh(&app);
                             refresh(&app, None);
+                            crate::overlay::notify_session_ended(&app);
                         }
                         Err(error) => app.dialog().message(error).title("停止修改器").show(|_| {}),
                         Ok(false) => {}
@@ -125,6 +136,12 @@ pub fn hide_to_tray(app: AppHandle, window: WebviewWindow) -> Result<(), String>
     Ok(())
 }
 
+pub fn hide_icon(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(false);
+    }
+}
+
 fn restore(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -134,8 +151,6 @@ fn restore(app: &AppHandle) {
             let _ = window.unminimize();
         }
         let _ = window.set_focus();
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_visible(false);
-        }
+        hide_icon(app);
     }
 }

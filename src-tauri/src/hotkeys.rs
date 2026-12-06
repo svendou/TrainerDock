@@ -243,17 +243,25 @@ mod imp {
         },
     };
 
-    use super::{parse_global_shortcut, HotkeyBinding};
+    use super::parse_global_shortcut;
 
     const WM_RELOAD: u32 = WM_USER + 42;
+
+    #[derive(Clone)]
+    enum EntryAction {
+        ToggleOverlay,
+        TriggerControl {
+            trainer_id: u64,
+            key: String,
+            label: String,
+        },
+    }
 
     #[derive(Clone)]
     struct Entry {
         mods: u32,
         vk: u32,
-        trainer_id: u64,
-        key: String,
-        label: String,
+        action: EntryAction,
     }
 
     #[derive(Default)]
@@ -330,14 +338,33 @@ mod imp {
                                 // GUI message-loop thread where IME/TSF initializes STA COM.
                                 let app_for_call = app.clone();
                                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                                    let _ = app_for_call
-                                        .state::<crate::panel::Panel>()
-                                        .trigger_bound_control(
-                                            app_for_call.state::<crate::settings::Store>().inner(),
-                                            entry.trainer_id,
-                                            &entry.key,
-                                            &entry.label,
-                                        );
+                                    match entry.action {
+                                        EntryAction::ToggleOverlay => {
+                                            let _ = crate::overlay::toggle(&app_for_call, true);
+                                        }
+                                        EntryAction::TriggerControl {
+                                            trainer_id,
+                                            key,
+                                            label,
+                                        } => {
+                                            if app_for_call
+                                                .state::<crate::panel::Panel>()
+                                                .trigger_bound_control(
+                                                    app_for_call
+                                                        .state::<crate::settings::Store>()
+                                                        .inner(),
+                                                    trainer_id,
+                                                    &key,
+                                                    &label,
+                                                )
+                                                .is_ok()
+                                            {
+                                                use tauri::Emitter;
+                                                let _ =
+                                                    app_for_call.emit("panel:updated", trainer_id);
+                                            }
+                                        }
+                                    }
                                 });
                             }
                         }
@@ -349,23 +376,41 @@ mod imp {
             Some(tid)
         }
 
-        pub fn sync(&self, app: &AppHandle, trainer_id: Option<u64>, bindings: &[HotkeyBinding]) {
-            let entries: Vec<Entry> = match trainer_id {
-                Some(id) => bindings
-                    .iter()
-                    .filter_map(|b| {
-                        let (mods, vk, _) = parse_global_shortcut(&b.shortcut).ok()?;
-                        Some(Entry {
+        pub fn refresh(&self, app: &AppHandle) {
+            let store = app.state::<crate::settings::Store>();
+            let mut entries = Vec::<Entry>::new();
+            if let Ok(settings) = store.settings() {
+                if settings.options.overlay_enabled {
+                    if let Ok((mods, vk, _)) =
+                        parse_global_shortcut(&settings.options.overlay_shortcut)
+                    {
+                        entries.push(Entry {
                             mods,
                             vk,
+                            action: EntryAction::ToggleOverlay,
+                        });
+                    }
+                }
+            }
+            if let Some(id) = app.state::<crate::panel::Panel>().active_id() {
+                for b in store.hotkey_bindings_for(id) {
+                    let Ok((mods, vk, _)) = parse_global_shortcut(&b.shortcut) else {
+                        continue;
+                    };
+                    if entries.iter().any(|e| e.mods == mods && e.vk == vk) {
+                        continue;
+                    }
+                    entries.push(Entry {
+                        mods,
+                        vk,
+                        action: EntryAction::TriggerControl {
                             trainer_id: id,
-                            key: b.key.clone(),
-                            label: b.label.clone(),
-                        })
-                    })
-                    .collect(),
-                None => Vec::new(),
-            };
+                            key: b.key,
+                            label: b.label,
+                        },
+                    });
+                }
+            }
             if entries.is_empty() {
                 if let Ok(mut guard) = self.0.lock() {
                     guard.desired.clear();
@@ -403,14 +448,13 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::HotkeyBinding;
     use tauri::AppHandle;
 
     #[derive(Default)]
     pub struct GlobalHotkeys;
 
     impl GlobalHotkeys {
-        pub fn sync(&self, _: &AppHandle, _: Option<u64>, _: &[HotkeyBinding]) {}
+        pub fn refresh(&self, _: &AppHandle) {}
         pub fn shutdown(&self) {}
     }
 }

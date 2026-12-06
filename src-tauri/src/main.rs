@@ -4,6 +4,7 @@ mod catalog;
 mod download;
 mod hotkeys;
 mod library;
+mod overlay;
 mod panel;
 mod scanner;
 mod settings;
@@ -403,8 +404,13 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn save_options(options: Options, state: State<'_, Store>) -> Result<Preferences, String> {
+fn save_options(
+    options: Options,
+    app: AppHandle,
+    state: State<'_, Store>,
+) -> Result<Preferences, String> {
     state.set_options(options)?;
+    app.state::<hotkeys::GlobalHotkeys>().refresh(&app);
     state.preferences()
 }
 
@@ -523,9 +529,7 @@ async fn launch_trainer(
             )
         })
         .await?;
-        let bindings = state.hotkey_bindings_for(id);
-        app.state::<hotkeys::GlobalHotkeys>()
-            .sync(&app, Some(id), &bindings);
+        app.state::<hotkeys::GlobalHotkeys>().refresh(&app);
         #[cfg(windows)]
         tray::refresh(&app, Some((trainer_name, true)));
     } else if config.options.run_as_admin && !system::is_elevated() {
@@ -548,7 +552,7 @@ async fn restart_elevated(app: AppHandle) -> Result<(), String> {
         app_for_stop.state::<panel::Panel>().stop_active()?;
         app_for_stop
             .state::<hotkeys::GlobalHotkeys>()
-            .sync(&app_for_stop, None, &[]);
+            .refresh(&app_for_stop);
         system::restart_self_elevated()
     })
     .await?;
@@ -636,13 +640,8 @@ fn set_hotkey_binding(
         Some(raw) => Some(hotkeys::parse_global_shortcut(raw)?.2),
         None => None,
     };
-    let updated = state.set_hotkey_binding(id, key, label, canonical)?;
-    if let Ok(Some(active)) = app.state::<panel::Panel>().active_session(state.inner()) {
-        if active.id == id {
-            app.state::<hotkeys::GlobalHotkeys>()
-                .sync(&app, Some(id), &updated);
-        }
-    }
+    let _ = state.set_hotkey_binding(id, key, label, canonical)?;
+    app.state::<hotkeys::GlobalHotkeys>().refresh(&app);
     state.preferences()
 }
 
@@ -662,13 +661,8 @@ fn apply_compact_hotkeys(
     if !clear && next.is_empty() {
         return Err("当前修改器没有需要转换的小键盘数字热键（Num 0~9）。".into());
     }
-    let updated = state.replace_hotkey_bindings(id, next)?;
-    if let Ok(Some(active)) = app.state::<panel::Panel>().active_session(state.inner()) {
-        if active.id == id {
-            app.state::<hotkeys::GlobalHotkeys>()
-                .sync(&app, Some(id), &updated);
-        }
-    }
+    let _ = state.replace_hotkey_bindings(id, next)?;
+    app.state::<hotkeys::GlobalHotkeys>().refresh(&app);
     state.preferences()
 }
 
@@ -802,9 +796,12 @@ async fn stop_trainer(
         {
             app_for_stop
                 .state::<hotkeys::GlobalHotkeys>()
-                .sync(&app_for_stop, None, &[]);
+                .refresh(&app_for_stop);
             #[cfg(windows)]
-            tray::refresh(&app_for_stop, None);
+            {
+                tray::refresh(&app_for_stop, None);
+                overlay::notify_session_ended(&app_for_stop);
+            }
             return Ok(());
         }
         system::stop_file(&file)
@@ -903,7 +900,21 @@ fn main() {
         .manage(TrainerOperations::default())
         .manage(CachedOptions::default())
         .manage(hotkeys::GlobalHotkeys::default())
+        .manage(overlay::OverlayState::default())
         .manage(panel::Panel::default())
+        .on_window_event(|window, event| match (window.label(), event) {
+            ("main", tauri::WindowEvent::Destroyed) => {
+                window.app_handle().exit(0);
+            }
+            (overlay::OVERLAY_LABEL, tauri::WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                #[cfg(windows)]
+                {
+                    overlay::dismiss(window.app_handle(), true);
+                }
+            }
+            _ => {}
+        })
         .setup(|app| {
             let legacy_data_dir = app.path().app_local_data_dir()?;
             let data_dir = app.path().local_data_dir()?.join("TrainerDock");
@@ -918,6 +929,7 @@ fn main() {
                 eprintln!("{error}");
             }
             app.manage(state);
+            app.state::<hotkeys::GlobalHotkeys>().refresh(app.handle());
             #[cfg(windows)]
             if let Err(error) = tray::setup(app) {
                 eprintln!("无法初始化系统托盘：{error}");
@@ -931,6 +943,13 @@ fn main() {
             updater::install_app_update,
             #[cfg(windows)]
             tray::hide_to_tray,
+            overlay::overlay_status,
+            overlay::toggle_overlay,
+            overlay::show_overlay,
+            overlay::hide_overlay,
+            overlay::set_overlay_collapsed,
+            overlay::resize_overlay,
+            overlay::open_main_from_overlay,
             set_window_appearance,
             trainer_panel,
             active_panel_session,

@@ -674,6 +674,11 @@ mod windows {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(foreground, &mut pid) };
             pid == self.pid
+                || pid == std::process::id()
+                || matches!(
+                    self.attachment(self.windows().main),
+                    Attachment::Connected(game_pid) if game_pid == pid
+                )
                 || store.game_executable(self.id).is_some_and(|game| {
                     process_image(pid)
                         .is_some_and(|path| path.as_os_str().eq_ignore_ascii_case(game.as_os_str()))
@@ -915,6 +920,10 @@ mod windows {
     pub struct Panel(Mutex<Option<Arc<Process>>>);
 
     impl Panel {
+        pub fn active_id(&self) -> Option<u64> {
+            self.active().ok()?.as_ref().map(|p| p.id)
+        }
+
         pub fn is_active_for(&self, id: u64) -> Result<bool, String> {
             Ok(self.active()?.as_ref().is_some_and(|p| p.id == id))
         }
@@ -996,14 +1005,27 @@ mod windows {
             if let Err(error) = std::thread::Builder::new().spawn(move || {
                 use tauri::Manager;
                 let mut tick = 0u32;
+                let mut auto_shown_overlay = false;
                 while let Some(process) = watched.upgrade().filter(|process| process.is_running()) {
                     process.hide_windows();
                     tick = tick.wrapping_add(1);
-                    if tick % 50 == 0 {
+                    if tick == 8 || tick % 25 == 0 {
                         let store = watcher_app.state::<crate::settings::Store>();
-                        if process.evaluate(&store).is_none() {
+                        let Some(summary) = process.evaluate(&store) else {
                             drop(process);
                             break;
+                        };
+                        if !auto_shown_overlay
+                            && summary.game_connection == GameConnection::Connected
+                        {
+                            auto_shown_overlay = true;
+                            if store
+                                .settings()
+                                .map(|s| s.options.overlay_enabled && s.options.auto_show_overlay)
+                                .unwrap_or(true)
+                            {
+                                crate::overlay::auto_present_on_connect(&watcher_app);
+                            }
                         }
                     }
                     drop(process);
@@ -1017,12 +1039,11 @@ mod windows {
                     .active()
                     .is_ok_and(|active| active.is_none())
                 {
-                    watcher_app.state::<crate::hotkeys::GlobalHotkeys>().sync(
-                        &watcher_app,
-                        None,
-                        &[],
-                    );
+                    watcher_app
+                        .state::<crate::hotkeys::GlobalHotkeys>()
+                        .refresh(&watcher_app);
                     crate::tray::refresh(&watcher_app, None);
+                    crate::overlay::notify_session_ended(&watcher_app);
                 }
             }) {
                 *active = Some(process);
@@ -1266,6 +1287,9 @@ pub struct Panel;
 
 #[cfg(not(windows))]
 impl Panel {
+    pub fn active_id(&self) -> Option<u64> {
+        None
+    }
     pub fn start(
         &self,
         _: &tauri::AppHandle,

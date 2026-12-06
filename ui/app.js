@@ -1,6 +1,8 @@
 "use strict";
 
 const { invoke, Channel } = window.__TAURI__.core;
+const tauriEvent = window.__TAURI__.event;
+const syncChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("trainerdock.sync") : null;
 const $ = (id) => document.getElementById(id);
 
 const pages = {
@@ -130,6 +132,7 @@ const icons = {
   check: '<polyline points="20 6 9 17 4 12"/>',
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  pip: '<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="10" width="8" height="7" rx="1.5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>',
   moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
   star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>'
@@ -458,8 +461,14 @@ function confirmDialog(title, message, okLabel = "确定", danger = false, cance
   });
 }
 
+function formatOverlayShortcut(raw) {
+  const s = String(raw || prefs?.options?.overlayShortcut || "Alt+`");
+  return s.replace(/\+`$/, "+~").replace(/\+/g, " ");
+}
+
 function openHelp() {
   const rows = [
+    ["游戏中呼出/收起置顶悬浮窗", formatOverlayShortcut()],
     ["聚焦搜索", "Ctrl K"], ["快捷指令面板", "Ctrl P"], ["折叠侧边栏", "Ctrl B"], ["切换明暗主题", "Ctrl Shift L"],
     ["切换到第 1-5 页（主键盘）", "Ctrl 1~5"], ["刷新目录", "F5"], ["快捷键帮助", "F1"], ["关闭抽屉/弹窗", "Esc"], ["卡片更多操作", "右键"]
   ];
@@ -1105,6 +1114,7 @@ function renderActiveSessionBar() {
     actions.append(button("启动游戏", () => invoke("launch_game", { id: active.id }), "primary", "game"));
   }
   actions.append(
+    button("悬浮小窗", () => invoke("toggle_overlay", { focus: true }), "secondary", "pip"),
     button("打开控制面板", () => openDetails(trainer, null, "panel"), "secondary"),
     button(active.background ? "显示原窗口" : "转入后台", async () => {
       await invoke("set_trainer_panel_background", { id: active.id, background: !active.background });
@@ -1758,6 +1768,63 @@ function applyAccent(accent) {
   currentAccent = accentOptions.some(([k]) => k === accent) ? accent : "titanium";
   document.body.dataset.accent = currentAccent;
   try { localStorage.setItem("trainerdock.accent", currentAccent); } catch {}
+  syncChannel?.postMessage({ type: "accent-changed" });
+}
+
+function openOverlayShortcutModal() {
+  const currentShortcut = prefs?.options?.overlayShortcut || "Alt+`";
+  let captured = currentShortcut;
+  const pretty = (s) => String(s || "").replace(/\+`$/, "+~");
+  const box = h("div", { class: "hotkey-capture-box", tabindex: "0", role: "button", "aria-label": "按下悬浮窗呼出快捷键" },
+    "⚡ " + pretty(captured));
+  const statusEl = h("p", { class: "muted", style: "margin:0 0 6px;font-size:12px" },
+    "直接按下想要用于呼出/隐藏悬浮窗的快捷键（如 Alt+~、F10 或 Ctrl+Shift+O）。");
+  const hint = h("p", { class: "muted", style: "margin:0;font-size:11.5px" },
+    "提示：全屏游戏建议开启「无边框窗口化」模式，呼出悬浮窗可直接点击开关，再次按下热键即自动隐藏并把焦点归还给游戏。");
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") return;
+    if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) {
+      event.preventDefault();
+      return;
+    }
+    const base = shortcutBaseKey(event);
+    if (!base) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const parts = [];
+    if (event.ctrlKey) parts.push("Ctrl");
+    if (event.altKey) parts.push("Alt");
+    if (event.shiftKey) parts.push("Shift");
+    parts.push(base);
+    captured = parts.join("+");
+    box.textContent = "⚡ " + pretty(captured);
+    statusEl.textContent = "已捕获：" + pretty(captured) + "，点击「保存设置」立即生效。";
+  };
+  window.addEventListener("keydown", onKeyDown, true);
+  openModal({
+    title: "修改悬浮窗全局热键",
+    sub: "在游戏中随时免 Alt+Tab 呼出或收起迷你控制舱",
+    body: h("div", null, box, statusEl, hint),
+    onCleanup: () => window.removeEventListener("keydown", onKeyDown, true),
+    footer: [
+      button("恢复默认 (Alt+~)", async () => {
+        await saveOptions({ overlayShortcut: "Alt+`" });
+        closeModal();
+        render();
+        syncChannel?.postMessage({ type: "settings-changed" });
+        notify("已恢复默认呼出热键 Alt+~。", "success");
+      }, "ghost"),
+      button("取消", closeModal, "ghost"),
+      button("保存设置", async () => {
+        await saveOptions({ overlayShortcut: captured });
+        closeModal();
+        render();
+        syncChannel?.postMessage({ type: "settings-changed" });
+        notify("悬浮窗呼出热键已更新为 " + pretty(prefs?.options?.overlayShortcut || captured) + "。", "success");
+      }, "primary")
+    ]
+  });
+  setTimeout(() => box.focus(), 30);
 }
 
 function renderSettings() {
@@ -1818,6 +1885,17 @@ function renderSettings() {
         [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时"))),
     panel("sec-behavior", "运行与自动化", "game",
+      settingsRow("游戏内悬浮控制小窗", "启用全局热键，在无边框全屏游戏上方直接开关功能与调节数值，免切屏操作。",
+        button("预览悬浮窗", () => invoke("toggle_overlay", { focus: true }), "secondary", "pip"),
+        toggle(options.overlayEnabled !== false, "启用游戏内悬浮窗", async (value) => {
+          await saveOptions({ overlayEnabled: value });
+          syncChannel?.postMessage({ type: "settings-changed" });
+        })),
+      settingsRow("悬浮窗全局呼出热键", "在游戏内按下此组合键即可呼出悬浮窗，再次按下自动隐藏并将焦点归还游戏。",
+        h("span", "kbd", String(options.overlayShortcut || "Alt+`").replace(/\+`$/, "+~")),
+        button("修改热键", openOverlayShortcutModal, "secondary")),
+      settingsRow("游戏连接后自动浮现小胶囊", "检测到修改器与游戏成功连接时，在屏幕右上角自动展示不抢焦点的迷你状态胶囊。",
+        toggle(options.autoShowOverlay !== false, "自动浮现悬浮胶囊", (value) => saveOptions({ autoShowOverlay: value }))),
       settingsRow("开机自动启动", "登录 Windows 后自动在后台准备就绪。", toggle(prefs.autoStart, "开机启动", async (value) => {
         await invoke("set_startup", { enabled: value });
         prefs.autoStart = value;
@@ -2022,6 +2100,7 @@ function detailActions(current, file) {
     session.gameConnection === "waitingForGame" && exeName
       ? action("启动游戏", () => invoke("launch_game", { id: trainer.id }), "primary", "game")
       : null,
+    action("悬浮小窗", () => invoke("toggle_overlay", { focus: true }), "secondary", "pip"),
     action(session.background ? "显示原窗口" : "转入后台",
       () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }),
       "secondary", null, !session.ready),
@@ -2063,6 +2142,7 @@ function gameConnectionLabel(session) {
 function savePinnedControls() {
   try {
     localStorage.setItem("trainerdock.pinnedControls.v1", JSON.stringify([...pinnedControls].map(([id, set]) => [id, [...set]])));
+    syncChannel?.postMessage({ type: "pins-updated" });
   } catch {}
 }
 
@@ -2081,6 +2161,7 @@ function togglePinControl(trainerId, field) {
 function saveTrainerPresets() {
   try {
     localStorage.setItem("trainerdock.presets.v1", JSON.stringify([...trainerPresets]));
+    syncChannel?.postMessage({ type: "presets-updated" });
   } catch {}
 }
 
@@ -2092,6 +2173,7 @@ async function invokePanelAction(command, args) {
     return await invoke(command, args);
   } finally {
     pendingPanelActions--;
+    syncChannel?.postMessage({ type: "panel-changed" });
   }
 }
 
@@ -2183,6 +2265,7 @@ function shortcutBaseKey(event) {
 async function applyCompactHotkeysFor(trainerId, sourceItems, clear = false) {
   const items = sourceItems.map((it) => [it.key, it.label]);
   prefs = await invoke("apply_compact_hotkeys", { id: trainerId, items, clear });
+  syncChannel?.postMessage({ type: "panel-changed" });
   if (selection?.trainer.id === trainerId) renderDetails();
   const count = (prefs?.hotkeyBindings?.[trainerId] || []).length;
   notify(clear ? "已恢复原版默认热键。" : "已自动生成 " + count + " 项免小键盘全局热键（如 Alt+1~0）。", "success");
@@ -2226,6 +2309,7 @@ function openHotkeyBindModal(trainerId, key, label, displayName) {
     footer: [
       existing ? button("清除绑定", async () => {
         prefs = await invoke("set_hotkey_binding", { id: trainerId, key, label, shortcut: null });
+        syncChannel?.postMessage({ type: "panel-changed" });
         closeModal();
         if (selection?.trainer.id === trainerId) renderDetails();
         notify("已清除自定义热键。", "info");
@@ -2237,6 +2321,7 @@ function openHotkeyBindModal(trainerId, key, label, displayName) {
           return;
         }
         prefs = await invoke("set_hotkey_binding", { id: trainerId, key, label, shortcut: captured });
+        syncChannel?.postMessage({ type: "panel-changed" });
         const saved = (prefs?.hotkeyBindings?.[trainerId] || []).find((b) => b.key === key && b.label === label)?.shortcut || captured;
         closeModal();
         if (selection?.trainer.id === trainerId) renderDetails();
@@ -2937,6 +3022,7 @@ function openCommandPalette() {
       });
     }
     const sysActions = [
+      ["打开 / 收起游戏内悬浮小窗", "置顶半透明迷你控制舱 (" + String(prefs?.options?.overlayShortcut || "Alt+`").replace(/\+`$/, "+~") + ")", () => invoke("toggle_overlay", { focus: true })],
       ["扫描本机已安装游戏", "Steam / Xbox / Epic 自动匹配", () => { switchView("library"); void scanGames(true); }],
       ["检查已下载修改器更新", "批量检测 FLiNG 新版", () => { switchView("library"); void checkUpdates(false); }],
       ["切换明暗主题", "暗色 / 浅色模式互切", () => { setTheme(!document.body.classList.contains("theme-light")); render(); }],
@@ -3024,6 +3110,7 @@ function openCommandPalette() {
   setTimeout(() => input.focus(), 20);
 }
 
+$("btn-overlay").onclick = () => void invoke("toggle_overlay", { focus: true }).catch((err) => notify(String(err), "error"));
 $("btn-cmd").onclick = openCommandPalette;
 $("btn-help").onclick = openHelp;
 $("btn-about").onclick = openAbout;
@@ -3287,6 +3374,38 @@ document.addEventListener("keydown", (event) => {
     void refreshCatalog();
   }
 });
+
+syncChannel?.addEventListener("message", (event) => {
+  const msg = event.data;
+  if (msg?.type === "pins-updated") {
+    try {
+      pinnedControls.clear();
+      for (const [id, list] of JSON.parse(localStorage.getItem("trainerdock.pinnedControls.v1") || "[]")) {
+        if (Number.isSafeInteger(id) && Array.isArray(list)) pinnedControls.set(id, new Set(list));
+      }
+      if (selection) renderDetails();
+    } catch {}
+  } else if (msg?.type === "panel-changed") {
+    void refreshActiveSession();
+    if (selection) void refreshTrainerPanel(selection);
+  } else if (msg?.type === "open-trainer" && Number.isSafeInteger(msg.id)) {
+    const trainer = metadata.get(msg.id);
+    if (trainer) void openDetails(trainer, null, "panel");
+  }
+});
+
+if (tauriEvent?.listen) {
+  void tauriEvent.listen("main:open-trainer", ({ payload }) => {
+    if (Number.isSafeInteger(payload)) {
+      const trainer = metadata.get(payload);
+      if (trainer) void openDetails(trainer, null, "panel");
+    }
+  });
+  void tauriEvent.listen("panel:updated", () => {
+    void refreshActiveSession();
+    if (selection) void refreshTrainerPanel(selection);
+  });
+}
 
 let lightTheme = false;
 try {

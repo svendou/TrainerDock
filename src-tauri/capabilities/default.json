@@ -2,7 +2,8 @@
   "identifier": "main-window",
   "description": "TrainerDock window",
   "windows": [
-    "main"
+    "main",
+    "overlay"
   ],
   "permissions": [
     "core:default",

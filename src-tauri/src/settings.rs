@@ -44,6 +44,9 @@ pub struct Options {
     pub run_as_admin: bool,
     pub notify_updates: bool,
     pub auto_stop_trainer: bool,
+    pub overlay_enabled: bool,
+    pub auto_show_overlay: bool,
+    pub overlay_shortcut: String,
     pub close_behavior: CloseBehavior,
 }
 
@@ -55,6 +58,9 @@ impl Default for Options {
             run_as_admin: false,
             notify_updates: true,
             auto_stop_trainer: true,
+            overlay_enabled: true,
+            auto_show_overlay: true,
+            overlay_shortcut: "Alt+`".into(),
             close_behavior: CloseBehavior::Ask,
         }
     }
@@ -63,6 +69,9 @@ impl Default for Options {
 impl Options {
     fn normalized(mut self) -> Self {
         self.max_concurrent = self.max_concurrent.clamp(1, 5);
+        self.overlay_shortcut = crate::hotkeys::parse_global_shortcut(&self.overlay_shortcut)
+            .map(|(_, _, canonical)| canonical)
+            .unwrap_or_else(|_| "Alt+`".into());
         self
     }
 }
@@ -573,13 +582,24 @@ mod tests {
     fn clamps_options_and_reads_old_settings() {
         let options = Options {
             max_concurrent: 0,
+            overlay_shortcut: "alt + ~".into(),
             ..Options::default()
         }
         .normalized();
         assert_eq!(options.max_concurrent, 1);
+        assert_eq!(options.overlay_shortcut, "Alt+`");
+        let fallback = Options {
+            overlay_shortcut: "invalid-key".into(),
+            ..Options::default()
+        }
+        .normalized();
+        assert_eq!(fallback.overlay_shortcut, "Alt+`");
         let old: Settings = serde_json::from_str(r#"{"proxyMode":"direct"}"#).unwrap();
         assert_eq!(old.options.max_concurrent, 2);
         assert!(old.options.auto_extract);
+        assert!(old.options.overlay_enabled);
+        assert!(old.options.auto_show_overlay);
+        assert_eq!(old.options.overlay_shortcut, "Alt+`");
         assert!(matches!(old.options.close_behavior, CloseBehavior::Ask));
     }
 }
