@@ -398,20 +398,26 @@ mod imp {
         collapsed: bool,
         restore_focus: bool,
     ) -> Result<OverlayStatus, String> {
-        let target_hwnd = external_foreground_hwnd().or_else(|| {
-            app.state::<OverlayState>()
-                .0
-                .lock()
-                .ok()
-                .and_then(|g| g.last_external_hwnd)
-        });
         let cur = status(app);
         if !cur.visible || cur.collapsed == collapsed {
             return Ok(cur);
         }
         let res = present(app, collapsed, false, false)?;
-        if collapsed && restore_focus {
-            restore_hwnd(target_hwnd);
+        // Avoid taking focus back from a window the user has already activated.
+        if collapsed
+            && restore_focus
+            && app
+                .get_webview_window(OVERLAY_LABEL)
+                .and_then(|window| window.hwnd().ok())
+                .is_some_and(|hwnd| unsafe { GetForegroundWindow() } == hwnd.0)
+        {
+            let target = app
+                .state::<OverlayState>()
+                .0
+                .lock()
+                .ok()
+                .and_then(|g| g.last_external_hwnd);
+            restore_hwnd(target);
         }
         Ok(res)
     }

@@ -41,6 +41,7 @@ async function checkTrainer(context, row) {
   let running = !legacy;
   const extra = numeric ? { ...row, key: "F4", label: "编辑材料数量" } : null;
   const requests = [];
+  const overlayRequests = [];
   let reply;
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
@@ -57,6 +58,12 @@ async function checkTrainer(context, row) {
       case "details": return { trainer, options: [], history: [] };
       case "search": case "homepage": return { trainers: [], page: 1, hasNext: false };
       case "overlay_status": return { visible: true, collapsed: false, orbOffset: [0, 0] };
+      case "open_main_from_overlay":
+        overlayRequests.push({ cmd, args });
+        return null;
+      case "set_overlay_collapsed":
+        overlayRequests.push({ cmd, args });
+        return { visible: true, collapsed: args.collapsed, orbOffset: [0, 0] };
       case "local_library": return {};
       case "missing_files": case "running_processes": case "scan_games": case "translate_options": return [];
       case "defender_status": return {};
@@ -216,4 +223,30 @@ async function checkTrainer(context, row) {
   session.instanceId++;
   await overlay.evaluate(() => refreshState());
   assert.equal(await otherGame.getAttribute("aria-pressed"), "true");
+
+  // Model the native window boundary with room to move the pointer outside it.
+  await overlay.addStyleTag({ content: "#ov-root { width: 344px; height: 420px }" });
+  await overlay.bringToFront();
+  await filter(/^全部/).click();
+  const openMain = overlay.getByRole("button", { name: "打开主窗口" });
+  assert.equal(await overlay.locator(".ov-footer").getByRole("button").count(), 1);
+  assert.equal(await overlay.locator(".ov-header").getByRole("button").count(), 1);
+  await openMain.click();
+  assert.deepEqual(overlayRequests.shift(), { cmd: "open_main_from_overlay", args: { trainerId: session.id } });
+  await input.fill("314");
+  await overlay.mouse.move(410, 460);
+  assert.equal(await overlay.locator("#ov-btn-pin").getAttribute("aria-pressed"), "true");
+  await overlay.waitForTimeout(550);
+  assert.equal(await overlay.locator("#ov-pod").isVisible(), true);
+  assert.equal(overlayRequests.length, 0);
+
+  await overlay.locator("#ov-btn-pin").click();
+  await input.fill("315");
+  assert.equal(await input.evaluate(el => el === document.activeElement), true);
+  await overlay.mouse.move(410, 460);
+  await overlay.locator("#ov-pod").waitFor({ state: "hidden" });
+  assert.deepEqual(overlayRequests.shift(), { cmd: "set_overlay_collapsed", args: { collapsed: true, restoreFocus: true } });
+  await overlay.locator("#ov-orb").click();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), "315");
 }

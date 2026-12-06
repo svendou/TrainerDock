@@ -151,7 +151,8 @@ function formatOverlayShortcut(raw) {
 }
 
 function defaultHintText() {
-  return "按 " + formatOverlayShortcut(prefs?.options?.overlayShortcut) + " 呼出或收起回游戏";
+  const shortcut = formatOverlayShortcut(prefs?.options?.overlayShortcut);
+  return pinnedOpen ? shortcut + " 收起" : "移出自动收起 · " + shortcut;
 }
 
 function flashHint(text, tone = "ok") {
@@ -294,6 +295,8 @@ async function quickLaunchFromOverlay(id, file) {
     flashHint("已启动修改器，连接游戏后即可直接开关");
   } catch (err) {
     flashHint(String(err), "err");
+  } finally {
+    scheduleCollapse();
   }
 }
 
@@ -856,9 +859,8 @@ function scheduleCollapse() {
   if (pinnedOpen || !canReadPanel()) return;
   leaveTimer = setTimeout(() => {
     if (pinnedOpen || !canReadPanel() || $("ov-root").matches(":hover") ||
-        pendingFields.size || presetBusy || gameLaunchAttempts.get(activeSession?.id)?.busy ||
-        (document.hasFocus() && document.activeElement?.tagName === "INPUT")) return;
-    void changeShape(true, document.hasFocus(), false);
+        pendingFields.size || presetBusy) return;
+    void changeShape(true, true, false);
   }, 340);
 }
 
@@ -888,14 +890,10 @@ $("ov-btn-pin").addEventListener("click", () => {
   flashHint(pinnedOpen ? "已固定展开面板" : "移出后自动收起");
 });
 
-$("ov-btn-collapse").addEventListener("click", () => void changeShape(true, true));
-
 $("ov-btn-main").addEventListener("click", () => {
   const id = activeSession?.id ?? null;
-  void invoke("open_main_from_overlay", { trainerId: id });
+  void invoke("open_main_from_overlay", { trainerId: id }).catch(error => flashHint(String(error), "err"));
 });
-
-$("ov-btn-back").addEventListener("click", () => void changeShape(true, true));
 
 $("ov-search").addEventListener("input", (e) => {
   searchQuery = e.target.value.trim();
