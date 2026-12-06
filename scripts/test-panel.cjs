@@ -12,7 +12,8 @@ const origin = "http://127.0.0.1:47881";
 const controls = [
   { key: "F1", label: "恢复能量" },
   { key: "F2", label: "无限体力", checked: false, enabled: true, value: null },
-  { key: "F3", label: "编辑物品数量", checked: null, enabled: true, value: "10" }
+  { key: "F3", label: "编辑物品数量", checked: null, enabled: true, value: "10" },
+  { key: "Shift+F1", label: "编辑生命上限", checked: false, enabled: true, switchable: true, value: "100000" }
 ];
 
 test("main and overlay handle shortcut, switch and numeric trainers", async (t) => {
@@ -36,7 +37,8 @@ async function checkTrainer(context, row) {
     fileName: "样例游戏 v1.2 Trainer.exe", ready: true, background: true,
     gameConnection: "connected", shortcuts: [{ key: row.key, label: row.label }] };
   const legacy = row.enabled === undefined;
-  const numeric = row.value != null;
+  const numeric = row.value != null && row.checked === null;
+  const adjustable = row.value != null && row.switchable === true;
   const switching = typeof row.checked === "boolean";
   let running = !legacy;
   let transparency = 16;
@@ -140,17 +142,17 @@ async function checkTrainer(context, row) {
   ]) {
     const previous = requests.length;
     const input = rowIn(page).locator(".trainer-number, .ov-num-input");
-    if (numeric) await input.fill(String(51 + previous));
+    if (numeric || (adjustable && !row.checked)) await input.fill(String(51 + previous));
     await button.evaluate(el => { el.click(); el.click(); });
     await peer.page().waitForFunction(() => document.querySelector('[data-switch-operation][aria-busy="true"]'));
     await peer.evaluate(el => el.click());
     assert.equal(requests.length, previous + 1);
     const args = requests.at(-1);
-    if (numeric) assert.equal(args.value, String(51 + previous));
+    if (numeric || (adjustable && !row.checked)) assert.equal(args.value, String(51 + previous));
     if (switching) assert.equal(args.checked, !row.checked);
     await game.bringToFront();
-    const trace = { dispatch: "sent", value: numeric ? "已读回请求数值" : null };
-    if (numeric) row.value = args.value;
+    const trace = { dispatch: "sent", value: args.value !== undefined ? "已读回请求数值" : null };
+    if (args.value !== undefined) row.value = args.value;
     if (switching) row.checked = args.checked;
     reply({ checked: row.checked ?? null, pending: false, value: row.value ?? null, trace });
     await page.bringToFront();
@@ -164,6 +166,13 @@ async function checkTrainer(context, row) {
     const diagnostic = await main.evaluate(() => recentActionText());
     for (const part of ["test-client", session.fileName, row.label, source, "指令：已发送"]) assert.ok(diagnostic.includes(part), diagnostic);
     assert.equal(requests.length, previous + 1);
+  }
+
+  if (adjustable) {
+    assert.deepEqual(requests.map(({checked, value}) => [checked, value]), [[true, "51"], [false, undefined]]);
+    assert.equal(await mainButton.getAttribute("role"), "switch");
+    assert.equal(await overlayButton.getAttribute("role"), "switch");
+    return;
   }
 
   if (!numeric) {

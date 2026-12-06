@@ -52,6 +52,48 @@ struct Row {
     adjustable: bool,
 }
 
+impl Row {
+    fn switchable(&self, trainer_id: u64) -> bool {
+        self.number.is_none()
+            || self.adjustable
+            || known_numeric_switch(trainer_id, &self.key, &self.label)
+    }
+}
+
+// FLiNG's 44-option Wukong trainer exposes these persistent editors through
+// a plain textbox instead of the custom editor used by its multiplier switches.
+fn known_numeric_switch(trainer_id: u64, key: &str, label: &str) -> bool {
+    if trainer_id != 39826 {
+        return false;
+    }
+    let key = key
+        .split_whitespace()
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let Some(index) = key
+        .strip_prefix("SHIFT+F")
+        .and_then(|number| number.parse::<usize>().ok())
+        .and_then(|number| number.checked_sub(1))
+    else {
+        return false;
+    };
+    let labels = [
+        ("Edit Max Health", "编辑生命上限"),
+        ("Edit Max Mana", "编辑法力上限"),
+        ("Edit Max Stamina", "编辑气力上限"),
+        ("Edit Attack", "编辑攻击"),
+        ("Edit Defense", "编辑防御"),
+        ("Edit Stamina Recovery Rate", "编辑气力恢复"),
+        ("Edit Critical Hit Chance", "编辑暴击率"),
+        ("Increase Critical Hit Damage", "增加暴击伤害"),
+        ("Edit Damage Bonus", "编辑伤害加成"),
+        ("Edit Damage Reduction", "编辑伤害减免"),
+    ];
+    labels.get(index).is_some_and(|(english, chinese)| {
+        label.trim().eq_ignore_ascii_case(english) || label.trim() == *chinese
+    })
+}
+
 fn automation_for_process(
     hwnd: *mut std::ffi::c_void,
     pid: u32,
@@ -211,7 +253,19 @@ fn read_rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
 
 #[cfg(test)]
 mod tests {
-    use super::process_id_from_label;
+    use super::{known_numeric_switch, process_id_from_label};
+
+    #[test]
+    fn recognizes_wukong_numeric_switches_without_changing_one_shot_actions() {
+        assert!(known_numeric_switch(39826, "Shift+F1", "编辑生命上限"));
+        assert!(known_numeric_switch(
+            39826,
+            "Shift+F10",
+            "Edit Damage Reduction"
+        ));
+        assert!(!known_numeric_switch(39826, "Shift+F1", "编辑点击物品数量"));
+        assert!(!known_numeric_switch(1, "Shift+F1", "Edit Max Health"));
+    }
 
     #[test]
     fn reads_only_a_reported_process_id() {
@@ -224,12 +278,13 @@ mod tests {
     }
 }
 
-pub(super) fn read(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Control>> {
+pub(super) fn read(hwnd: *mut std::ffi::c_void, pid: u32, trainer_id: u64) -> Result<Vec<Control>> {
     let _apartment = Apartment::enter()?;
     rows(hwnd, pid).map(|rows| {
         rows.into_iter()
             .map(|row| {
-                let checked = if row.number.is_none() || row.adjustable {
+                let switchable = row.switchable(trainer_id);
+                let checked = if switchable {
                     row.toggle
                         .as_ref()
                         .and_then(|toggle| unsafe { toggle.CachedToggleState().ok() })
@@ -242,6 +297,7 @@ pub(super) fn read(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Control>
                     key: row.key,
                     label: row.label,
                     enabled: row.enabled,
+                    switchable,
                     checked,
                     value: row
                         .number
@@ -256,6 +312,7 @@ pub(super) fn read(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Control>
 pub(super) fn apply(
     hwnd: *mut std::ffi::c_void,
     pid: u32,
+    trainer_id: u64,
     key: &str,
     label: &str,
     checked: Option<bool>,
@@ -287,6 +344,10 @@ pub(super) fn apply(
     let row = matches.next().ok_or("找不到对应的修改器功能。")?;
     if matches.next().is_some() || !row.enabled {
         return Err("该功能当前无法操作。".into());
+    }
+    let switchable = row.switchable(trainer_id);
+    if checked.is_some() && !switchable {
+        return Err("请选择数值后点应用。".into());
     }
     let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
     // Some WPF toggle peers change IsChecked without raising the trainer's Click event.
@@ -324,7 +385,7 @@ pub(super) fn apply(
             }
             trace.value = Some("已读回请求数值");
             result.value = Some(actual);
-            if !row.adjustable {
+            if !switchable {
                 // A provider with an Invoke pattern can apply the edit without keyboard focus.
                 let apply_button = row.button.as_ref().and_then(|button| {
                     button
@@ -344,9 +405,6 @@ pub(super) fn apply(
             }
         }
         if let Some(checked) = checked {
-            if row.number.is_some() && !row.adjustable {
-                return Err("请输入要应用的数值。".into());
-            }
             let state = toggle
                 .CurrentToggleState()
                 .map_err(|_| "无法读取开关状态。")?;
@@ -385,6 +443,7 @@ pub(super) fn apply(
 pub(super) fn toggle_or_trigger(
     hwnd: *mut std::ffi::c_void,
     pid: u32,
+    trainer_id: u64,
     key: &str,
     label: &str,
 ) -> std::result::Result<ControlResult, String> {
@@ -397,11 +456,12 @@ pub(super) fn toggle_or_trigger(
     if matches.next().is_some() || !row.enabled {
         return Err("该功能当前无法操作。".into());
     }
+    let switchable = row.switchable(trainer_id);
     let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
     unsafe {
         let before = toggle.CurrentToggleState().ok();
         toggle.Toggle().map_err(|_| "原修改器未能操作该功能。")?;
-        let checked = if row.number.is_none() || row.adjustable {
+        let checked = if switchable {
             let mut current = toggle.CurrentToggleState().ok();
             if before.is_some() && current == before {
                 for _ in 0..6 {

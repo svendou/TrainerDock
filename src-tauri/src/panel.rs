@@ -364,6 +364,7 @@ pub struct Control {
     enabled: bool,
     checked: Option<bool>,
     value: Option<String>,
+    switchable: bool,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -957,7 +958,8 @@ mod windows {
                 // Classic windows without native controls already support the shortcut panel.
                 Attachment::MissingLabel
                     if known_exe.is_none()
-                        && controls::read(hwnd, self.pid).is_ok_and(|rows| rows.is_empty()) =>
+                        && controls::read(hwnd, self.pid, self.id)
+                            .is_ok_and(|rows| rows.is_empty()) =>
                 {
                     (GameConnection::Connected, false)
                 }
@@ -1338,7 +1340,8 @@ mod windows {
             if hwnd.is_null() {
                 return Ok(Vec::new());
             }
-            let rows = controls::read(hwnd, process.pid).map_err(|_| "暂时无法读取修改器控件。")?;
+            let rows =
+                controls::read(hwnd, process.pid, id).map_err(|_| "暂时无法读取修改器控件。")?;
             if !rows.is_empty() {
                 process
                     .control_window
@@ -1400,6 +1403,7 @@ mod windows {
             let result = controls::apply(
                 hwnd,
                 process.pid,
+                id,
                 key,
                 label,
                 checked,
@@ -1423,7 +1427,7 @@ mod windows {
                     .ok_or("修改器已退出。")?;
                 let hwnd = process.windows().main;
                 if !hwnd.is_null()
-                    && controls::read(hwnd, pid).is_ok_and(|rows| {
+                    && controls::read(hwnd, pid, id).is_ok_and(|rows| {
                         rows.iter()
                             .any(|r| r.key == key && r.label == label && r.checked == checked)
                     })
@@ -1459,7 +1463,7 @@ mod windows {
             if !process.is_operable(hwnd, store) {
                 return Err("等待游戏启动并连接修改器。".into());
             }
-            match controls::toggle_or_trigger(hwnd, process.pid, key, label) {
+            match controls::toggle_or_trigger(hwnd, process.pid, id, key, label) {
                 Ok(res) => Ok(res),
                 Err(err) => {
                     if let Some(chord) = parse_chord(key) {

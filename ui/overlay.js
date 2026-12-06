@@ -323,7 +323,7 @@ function renderControlRow(trainerId, item, idx, connected) {
   const customShortcut = bindings.find((b) => b.key === item.key && b.label === item.label)?.shortcut;
   const keyText = customShortcut ? "⚡ " + customShortcut : (item.key || "");
   const isNative = item.enabled !== undefined;
-  const isSwitch = isNative && item.checked !== null;
+  const isSwitch = isNative && (item.switchable ?? (item.checked !== null));
   const disabled = !connected || (isNative && !item.enabled) || pendingFields.has(JSON.stringify([activeSession.instanceId, field]));
 
   const starBtn = h("button", {
@@ -354,12 +354,12 @@ function renderControlRow(trainerId, item, idx, connected) {
       type: "button",
       class: "ov-switch",
       role: "switch",
-      "aria-checked": String(Boolean(item.checked)),
+      "aria-checked": item.checked === null ? null : String(item.checked),
       "aria-label": zhName,
-      disabled,
+      disabled: disabled || item.checked === null,
       onclick: () => {
         const retry = panelActions.retry(trainerId, activeSession.instanceId, field);
-        const changes = retry ? { ...retry } : { checked: !item.checked };
+        const changes = retry?.checked === !item.checked ? { ...retry } : { checked: !item.checked };
         if (!item.checked && drafts.has(field)) changes.value = drafts.get(field);
         void applyControl(trainerId, item, changes);
       }

@@ -2562,10 +2562,10 @@ function trainerPanelTab(current, file) {
     return controlCategory(item.label, name) === catFilter;
   });
 
-  const rows = sorted.map(({ label, key, checked, enabled, value }) => {
+  const rows = sorted.map(({ label, key, checked, enabled, value, switchable }) => {
     const name = translatedOptions.get(label) || label;
     if (enabled !== undefined) {
-      return trainerNativeControl(current, { name, key, label, checked, enabled: enabled && !waitingForGame, value });
+      return trainerNativeControl(current, { name, key, label, checked, enabled: enabled && !waitingForGame, value, switchable });
     }
     const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
     const action = isToggle ? "切换" : "执行";
@@ -2774,7 +2774,7 @@ function runPanelControl(current, field, name, key, changes, command, args) {
     invokePanelAction(command, { ...args, id, key, instanceId: session.instanceId, detailed: true }));
 }
 
-function trainerNativeControl(current, { name, key, label, checked, enabled, value }) {
+function trainerNativeControl(current, { name, key, label, checked, enabled, value, switchable }) {
   const field = JSON.stringify([key, label]);
   const feedback = panelRowFeedback(current, field);
   const drafts = current.panelDrafts ??= new Map();
@@ -2783,7 +2783,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
   const instanceId = current.panel.session.instanceId;
   const pendingKey = JSON.stringify([instanceId, field]);
   const disabled = !enabled || pending.has(pendingKey);
-  const isSwitch = checked !== null;
+  const isSwitch = switchable ?? (checked !== null);
   const controls = h("div", "trainer-native-actions");
   const send = async (changes) => {
     if (!enabled || pending.has(pendingKey) || panelActions.busy(id, instanceId, field)) return;
@@ -2873,17 +2873,17 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
   if (isSwitch) {
     const toggle = button(h("span", { class: "trainer-switch-track", "aria-hidden": "true" }), () => {
       const retry = panelActions.retry(id, instanceId, field);
-      const changes = retry ? { ...retry } : { checked: !checked };
+      const changes = retry?.checked === !checked ? { ...retry } : { checked: !checked };
       if (!checked && drafts.has(field)) changes.value = drafts.get(field);
       return send(changes);
     });
     toggle.classList.add("trainer-switch");
     toggle.setAttribute("role", "switch");
-    toggle.setAttribute("aria-checked", String(checked));
+    if (checked !== null) toggle.setAttribute("aria-checked", String(checked));
     toggle.setAttribute("aria-label", name);
     toggle.dataset.shortcut = field;
     panelActions.bind(toggle, id, instanceId, field);
-    toggle.disabled = disabled;
+    toggle.disabled = disabled || checked === null;
     controls.append(panelActions.copyButton(id, instanceId, field), toggle);
     action = toggle;
   }
