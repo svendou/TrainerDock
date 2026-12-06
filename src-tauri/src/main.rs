@@ -948,7 +948,6 @@ fn main() {
             overlay::show_overlay,
             overlay::hide_overlay,
             overlay::set_overlay_collapsed,
-            overlay::resize_overlay,
             overlay::open_main_from_overlay,
             set_window_appearance,
             trainer_panel,

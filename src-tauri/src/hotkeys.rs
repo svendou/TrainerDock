@@ -340,7 +340,10 @@ mod imp {
                                 let _ = tauri::async_runtime::spawn_blocking(move || {
                                     match entry.action {
                                         EntryAction::ToggleOverlay => {
-                                            let _ = crate::overlay::toggle(&app_for_call, true);
+                                            let handle = app_for_call.clone();
+                                            let _ = app_for_call.run_on_main_thread(move || {
+                                                let _ = crate::overlay::toggle(&handle, true);
+                                            });
                                         }
                                         EntryAction::TriggerControl {
                                             trainer_id,

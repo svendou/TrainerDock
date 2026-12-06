@@ -1,7 +1,5 @@
 //! Always-on-top in-game mini floating overlay window (`overlay.html`).
-//! Supports two visual states: a compact edge capsule (`264×48`) that never
-//! steals game focus when auto-shown, and an expanded control pod (`344×H`)
-//! that restores foreground focus to the game window upon dismissal.
+//! Hovering the compact orb expands the controls without taking keyboard focus.
 
 use serde::Serialize;
 use tauri::AppHandle;
@@ -19,44 +17,29 @@ pub struct OverlayStatus {
 mod imp {
     use std::sync::Mutex;
 
-    use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow};
+    use tauri::{AppHandle, Emitter, Manager};
     use windows_sys::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
-            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
         },
     };
 
     use super::{OverlayStatus, OVERLAY_LABEL};
 
     const EXPANDED_WIDTH: f64 = 344.0;
-    const DEFAULT_EXPANDED_HEIGHT: f64 = 432.0;
-    const MIN_EXPANDED_HEIGHT: f64 = 188.0;
-    const MAX_EXPANDED_HEIGHT: f64 = 560.0;
-    const COLLAPSED_WIDTH: f64 = 264.0;
-    const COLLAPSED_HEIGHT: f64 = 48.0;
-    const EDGE_MARGIN: f64 = 20.0;
-    const TOP_OFFSET: f64 = 72.0;
+    const EXPANDED_HEIGHT: f64 = 512.0;
+    const ORB_SIZE: f64 = 48.0;
 
+    #[derive(Default)]
     struct Inner {
         last_external_hwnd: Option<isize>,
         collapsed: bool,
         auto_presented: bool,
         positioned: bool,
-        expanded_height: f64,
-    }
-
-    impl Default for Inner {
-        fn default() -> Self {
-            Self {
-                last_external_hwnd: None,
-                collapsed: false,
-                auto_presented: false,
-                positioned: false,
-                expanded_height: DEFAULT_EXPANDED_HEIGHT,
-            }
-        }
+        // Position of the orb within the expanded panel in logical pixels.
+        orb_offset: (f64, f64),
     }
 
     #[derive(Default)]
@@ -89,57 +72,6 @@ mod imp {
         }
     }
 
-    fn apply_geometry(window: &WebviewWindow, inner: &mut Inner, collapsed: bool) {
-        let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
-        let monitor = window
-            .current_monitor()
-            .ok()
-            .flatten()
-            .or_else(|| window.primary_monitor().ok().flatten());
-        let (target_w, target_h) = if collapsed {
-            (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
-        } else {
-            (EXPANDED_WIDTH, inner.expanded_height)
-        };
-        let phys_w = (target_w * scale).round() as i32;
-        let phys_h = (target_h * scale).round() as i32;
-
-        if !inner.positioned {
-            if let Some(mon) = &monitor {
-                let work = mon.work_area();
-                let right = work.position.x + work.size.width as i32;
-                let x = right - phys_w - (EDGE_MARGIN * scale).round() as i32;
-                let y = work.position.y + (TOP_OFFSET * scale).round() as i32;
-                let _ = window.set_position(PhysicalPosition::new(x, y));
-            }
-            inner.positioned = true;
-        } else if inner.collapsed != collapsed {
-            let prev_w = if inner.collapsed {
-                COLLAPSED_WIDTH
-            } else {
-                EXPANDED_WIDTH
-            };
-            let prev_phys_w = (prev_w * scale).round() as i32;
-            if let Ok(pos) = window.outer_position() {
-                let mut next_x = pos.x + prev_phys_w - phys_w;
-                let mut next_y = pos.y;
-                if let Some(mon) = &monitor {
-                    let work = mon.work_area();
-                    let min_x = work.position.x + 8;
-                    let max_x = (work.position.x + work.size.width as i32 - phys_w - 8).max(min_x);
-                    let min_y = work.position.y + 8;
-                    let max_y = (work.position.y + work.size.height as i32 - phys_h - 8).max(min_y);
-                    next_x = next_x.clamp(min_x, max_x);
-                    next_y = next_y.clamp(min_y, max_y);
-                }
-                let _ = window.set_position(PhysicalPosition::new(next_x, next_y));
-            }
-        }
-
-        inner.collapsed = collapsed;
-        let _ = window.set_size(LogicalSize::new(target_w, target_h));
-    }
-
     pub fn status(app: &AppHandle) -> OverlayStatus {
         let visible = app
             .get_webview_window(OVERLAY_LABEL)
@@ -164,30 +96,71 @@ mod imp {
         let window = app
             .get_webview_window(OVERLAY_LABEL)
             .ok_or("悬浮控制舱尚未初始化。")?;
-        {
+        let monitor = window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.primary_monitor().ok().flatten())
+            .ok_or("无法获取显示器工作区。")?;
+        let work = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let px = |dip: f64| (dip * scale).round() as i32;
+        let width =
+            px(if collapsed { ORB_SIZE } else { EXPANDED_WIDTH }).min(work.size.width as i32);
+        let height =
+            px(if collapsed { ORB_SIZE } else { EXPANDED_HEIGHT }).min(work.size.height as i32);
+        let origin = work.position;
+        let right = origin.x + work.size.width as i32;
+        let bottom = origin.y + work.size.height as i32;
+        let pos = window.outer_position().map_err(|e| e.to_string())?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+        let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+        // Window queries can dispatch to the UI thread. Never hold the state lock across them.
+        let (x, y) = {
             let state = app.state::<OverlayState>();
             let mut inner = state.0.lock().map_err(|_| "悬浮窗状态暂时不可用。")?;
             if let Some(hwnd) = ext_fg {
                 inner.last_external_hwnd = Some(hwnd);
             }
-            inner.auto_presented = auto_presented;
-            apply_geometry(&window, &mut inner, collapsed);
-        }
-
-        let _ = window.show();
-        if let Ok(hwnd) = window.hwnd() {
-            let flags =
-                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | if focus { 0 } else { SWP_NOACTIVATE };
-            unsafe {
-                SetWindowPos(hwnd.0, HWND_TOPMOST, 0, 0, 0, 0, flags);
-                if focus {
-                    SetForegroundWindow(hwnd.0);
-                }
+            if !visible {
+                inner.auto_presented = auto_presented;
             }
+            let (orb_x, orb_y) = if !inner.positioned {
+                (right - px(ORB_SIZE + 20.0), origin.y + px(72.0))
+            } else if inner.collapsed {
+                (pos.x, pos.y)
+            } else {
+                (
+                    pos.x + px(inner.orb_offset.0),
+                    pos.y + px(inner.orb_offset.1),
+                )
+            };
+            let (left, top) = if collapsed {
+                (orb_x, orb_y)
+            } else if inner.positioned && !inner.collapsed {
+                (pos.x, pos.y)
+            } else {
+                (orb_x + px(ORB_SIZE) - width, orb_y)
+            };
+            let x = left.clamp(origin.x, right - width);
+            let y = top.clamp(origin.y, bottom - height);
+            if !collapsed {
+                inner.orb_offset = (f64::from(orb_x - x) / scale, f64::from(orb_y - y) / scale);
+            }
+            inner.positioned = true;
+            inner.collapsed = collapsed;
+            (x, y)
+        };
+        let flags = if focus { 0 } else { SWP_NOACTIVATE };
+        if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, flags) } == 0 {
+            return Err("Windows 无法调整悬浮窗。".into());
+        }
+        if !visible {
+            window.show().map_err(|e| e.to_string())?;
         }
         if focus {
             let _ = window.set_focus();
-        } else {
+        } else if !visible && unsafe { GetForegroundWindow() } == hwnd {
             restore_hwnd(ext_fg);
         }
 
@@ -220,10 +193,12 @@ mod imp {
 
     pub fn toggle(app: &AppHandle, focus: bool) -> Result<OverlayStatus, String> {
         let cur = status(app);
-        if !cur.visible || cur.collapsed {
-            present(app, false, focus, false)
+        if !cur.visible {
+            present(app, !focus, focus, false)
+        } else if cur.collapsed && focus {
+            present(app, false, true, false)
         } else {
-            Ok(dismiss(app, true))
+            Ok(dismiss(app, focus))
         }
     }
 
@@ -239,72 +214,41 @@ mod imp {
                 .ok()
                 .and_then(|g| g.last_external_hwnd)
         });
-        let res = present(app, collapsed, !collapsed, false)?;
+        let cur = status(app);
+        if !cur.visible || cur.collapsed == collapsed {
+            return Ok(cur);
+        }
+        let res = present(app, collapsed, false, false)?;
         if collapsed && restore_focus {
             restore_hwnd(target_hwnd);
         }
         Ok(res)
     }
 
-    pub fn resize_expanded(app: &AppHandle, height: f64) -> Result<(), String> {
-        if !height.is_finite() {
-            return Ok(());
-        }
-        let clamped = height.clamp(MIN_EXPANDED_HEIGHT, MAX_EXPANDED_HEIGHT);
-        let window = app
-            .get_webview_window(OVERLAY_LABEL)
-            .ok_or("悬浮控制舱尚未初始化。")?;
-        let should_apply = {
-            let state = app.state::<OverlayState>();
-            let mut inner = state.0.lock().map_err(|_| "悬浮窗状态暂时不可用。")?;
-            if (inner.expanded_height - clamped).abs() < 1.0 {
-                return Ok(());
-            }
-            inner.expanded_height = clamped;
-            !inner.collapsed
-        };
-        if should_apply {
-            let _ = window.set_size(LogicalSize::new(EXPANDED_WIDTH, clamped));
-            if let Ok(pos) = window.outer_position() {
-                let scale = window.scale_factor().unwrap_or(1.0).max(1.0);
-                let phys_h = (clamped * scale).round() as i32;
-                if let Some(mon) = window
-                    .current_monitor()
-                    .ok()
-                    .flatten()
-                    .or_else(|| window.primary_monitor().ok().flatten())
-                {
-                    let work = mon.work_area();
-                    let max_y = (work.position.y + work.size.height as i32 - phys_h - 8)
-                        .max(work.position.y + 8);
-                    if pos.y > max_y {
-                        let _ = window.set_position(PhysicalPosition::new(pos.x, max_y));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub fn auto_present_on_connect(app: &AppHandle) {
         let _ = app.emit("panel:updated", 0u64);
-        let cur = status(app);
-        if !cur.visible {
-            let _ = present(app, true, false, true);
-        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !status(&handle).visible {
+                let _ = present(&handle, true, false, true);
+            }
+        });
     }
 
     pub fn notify_session_ended(app: &AppHandle) {
         let _ = app.emit("panel:updated", 0u64);
-        let should_dismiss = app
-            .state::<OverlayState>()
-            .0
-            .lock()
-            .map(|g| g.auto_presented && g.collapsed)
-            .unwrap_or(false);
-        if should_dismiss {
-            dismiss(app, false);
-        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let should_dismiss = handle
+                .state::<OverlayState>()
+                .0
+                .lock()
+                .map(|g| g.auto_presented && g.collapsed)
+                .unwrap_or(false);
+            if should_dismiss {
+                dismiss(&handle, false);
+            }
+        });
     }
 }
 
@@ -330,9 +274,6 @@ mod imp {
     }
     pub fn set_collapsed(_: &AppHandle, _: bool, _: bool) -> Result<OverlayStatus, String> {
         Err("悬浮窗仅适用于 Windows。".into())
-    }
-    pub fn resize_expanded(_: &AppHandle, _: f64) -> Result<(), String> {
-        Ok(())
     }
 }
 
@@ -376,11 +317,6 @@ pub fn set_overlay_collapsed(
     restore_focus: Option<bool>,
 ) -> Result<OverlayStatus, String> {
     imp::set_collapsed(&app, collapsed, restore_focus.unwrap_or(true))
-}
-
-#[tauri::command]
-pub fn resize_overlay(app: AppHandle, height: f64) -> Result<(), String> {
-    imp::resize_expanded(&app, height)
 }
 
 #[tauri::command]

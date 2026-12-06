@@ -1100,7 +1100,7 @@ function renderActiveSessionBar() {
   const bar = $("active-session-bar");
   if (!bar) return;
   const active = activePanelSession;
-  if (!active || (selection?.trainer.id === active.id && selection.tab === "panel")) {
+  if (!active || selection?.trainer.id === active.id) {
     bar.hidden = true;
     bar.replaceChildren();
     return;
@@ -1114,7 +1114,7 @@ function renderActiveSessionBar() {
     actions.append(button("启动游戏", () => invoke("launch_game", { id: active.id }), "primary", "game"));
   }
   actions.append(
-    button("悬浮小窗", () => invoke("toggle_overlay", { focus: true }), "secondary", "pip"),
+    button("悬浮小窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
     button("打开控制面板", () => openDetails(trainer, null, "panel"), "secondary"),
     button(active.background ? "显示原窗口" : "转入后台", async () => {
       await invoke("set_trainer_panel_background", { id: active.id, background: !active.background });
@@ -1886,7 +1886,7 @@ function renderSettings() {
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时"))),
     panel("sec-behavior", "运行与自动化", "game",
       settingsRow("游戏内悬浮控制小窗", "启用全局热键，在无边框全屏游戏上方直接开关功能与调节数值，免切屏操作。",
-        button("预览悬浮窗", () => invoke("toggle_overlay", { focus: true }), "secondary", "pip"),
+        button("预览悬浮窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
         toggle(options.overlayEnabled !== false, "启用游戏内悬浮窗", async (value) => {
           await saveOptions({ overlayEnabled: value });
           syncChannel?.postMessage({ type: "settings-changed" });
@@ -1894,8 +1894,8 @@ function renderSettings() {
       settingsRow("悬浮窗全局呼出热键", "在游戏内按下此组合键即可呼出悬浮窗，再次按下自动隐藏并将焦点归还游戏。",
         h("span", "kbd", String(options.overlayShortcut || "Alt+`").replace(/\+`$/, "+~")),
         button("修改热键", openOverlayShortcutModal, "secondary")),
-      settingsRow("游戏连接后自动浮现小胶囊", "检测到修改器与游戏成功连接时，在屏幕右上角自动展示不抢焦点的迷你状态胶囊。",
-        toggle(options.autoShowOverlay !== false, "自动浮现悬浮胶囊", (value) => saveOptions({ autoShowOverlay: value }))),
+      settingsRow("游戏连接后显示悬浮球", "鼠标移到悬浮球上即可展开控制面板。",
+        toggle(options.autoShowOverlay !== false, "自动显示悬浮球", (value) => saveOptions({ autoShowOverlay: value }))),
       settingsRow("开机自动启动", "登录 Windows 后自动在后台准备就绪。", toggle(prefs.autoStart, "开机启动", async (value) => {
         await invoke("set_startup", { enabled: value });
         prefs.autoStart = value;
@@ -1942,6 +1942,7 @@ async function openDetails(trainer, trigger, tab = "options", panelFile = null, 
   }
   const cachedOpts = cachedOptionsMap.get(trainer.id);
   selection = { trainer, tab, panelFile, panel, inline, returnScroll, options: cachedOpts };
+  renderActiveSessionBar();
   const drawer = $("detail-drawer");
   if (inline) {
     content.hidden = true;
@@ -2018,17 +2019,34 @@ function setDrawerTab(tab) {
 }
 
 async function refreshTrainerPanel(current) {
-  const request = (current.panelRequest ?? 0) + 1;
-  current.panelRequest = request;
+  if (current.panelRefresh) {
+    current.panelRefreshAgain = true;
+    return current.panelRefresh;
+  }
+  current.panelRefresh = (async () => {
+    do {
+      current.panelRefreshAgain = false;
+      await readTrainerPanel(current);
+    } while (selection === current && current.panelRefreshAgain);
+  })();
+  try {
+    await current.panelRefresh;
+  } finally {
+    current.panelRefresh = null;
+  }
+}
+
+async function readTrainerPanel(current) {
+  current.lastPanelRead = Date.now();
   const panel = await invoke("trainer_panel", { id: current.trainer.id }).catch(() => undefined);
-  if (selection !== current || current.panelRequest !== request || panel === undefined) return;
+  if (selection !== current || panel === undefined) return;
   const previous = current.panel?.session;
   const next = panel?.session;
   const sameSession = previous && next && previous.rootId === next.rootId && previous.key === next.key;
   const nativeControls = current.tab === "panel" && next?.ready
     ? await invoke("trainer_panel_controls", { id: current.trainer.id }).catch(() => sameSession ? (current.nativeControls || []) : [])
     : [];
-  if (selection !== current || current.panelRequest !== request) return;
+  if (selection !== current) return;
   const controlsChanged = JSON.stringify(current.nativeControls || []) !== JSON.stringify(nativeControls);
   current.nativeControls = nativeControls;
   if (current.panel && panel && previous?.ready === next?.ready &&
@@ -2100,7 +2118,7 @@ function detailActions(current, file) {
     session.gameConnection === "waitingForGame" && exeName
       ? action("启动游戏", () => invoke("launch_game", { id: trainer.id }), "primary", "game")
       : null,
-    action("悬浮小窗", () => invoke("toggle_overlay", { focus: true }), "secondary", "pip"),
+    action("悬浮小窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
     action(session.background ? "显示原窗口" : "转入后台",
       () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }),
       "secondary", null, !session.ready),
@@ -2332,14 +2350,6 @@ function openHotkeyBindModal(trainerId, key, label, displayName) {
   setTimeout(() => box.focus(), 30);
 }
 
-function controlCategory(label, zhName) {
-  const text = (label + " " + zhName).toLowerCase();
-  if (/health|mana|stamina|god|shield|defense|cooldown|stealth|invisible|生命|无敌|体力|法力|气力|护盾|冷却|隐身|防御|伤害判定/.test(text)) return "combat";
-  if (/money|gold|cash|credit|item|ammo|reload|drop|weight|craft|exp|xp|金钱|物品|弹药|装填|换弹|掉落|掉率|负重|经验|制作|材料|葫芦/.test(text)) return "items";
-  if (/multiplier|speed|jump|edit|set |rate|max |倍率|速度|跳跃|编辑|设置|暴击/.test(text)) return "stats";
-  return "other";
-}
-
 function trainerPanelTab(current, file) {
   const { trainer, panel } = current;
   const { session, hostElevated } = panel;
@@ -2489,14 +2499,7 @@ function trainerPanelTab(current, file) {
   let filterBar = null;
   if (shortcuts.length) {
     filterBar = h("div", "panel-filter-bar",
-      shortcuts.length >= 6 && !waitingForGame ? filters([
-        ["all", "全部", shortcuts.length],
-        ["active", "已开启", activeCount || null],
-        ["pinned", "★ 常用", pinnedSet.size || null],
-        ["combat", "生存战斗"],
-        ["items", "资源物品"],
-        ["stats", "数值倍率"]
-      ], catFilter, (nextCat) => {
+      shortcuts.length >= 6 && !waitingForGame ? filters(panelFilters(shortcuts.length, activeCount, pinnedSet.size), catFilter, (nextCat) => {
         current.panelCategory = nextCat;
         renderDetails();
       }) : null,
@@ -3022,7 +3025,7 @@ function openCommandPalette() {
       });
     }
     const sysActions = [
-      ["打开 / 收起游戏内悬浮小窗", "置顶半透明迷你控制舱 (" + String(prefs?.options?.overlayShortcut || "Alt+`").replace(/\+`$/, "+~") + ")", () => invoke("toggle_overlay", { focus: true })],
+      ["打开 / 收起游戏内悬浮小窗", "置顶半透明迷你控制舱 (" + String(prefs?.options?.overlayShortcut || "Alt+`").replace(/\+`$/, "+~") + ")", () => invoke("toggle_overlay", { focus: false })],
       ["扫描本机已安装游戏", "Steam / Xbox / Epic 自动匹配", () => { switchView("library"); void scanGames(true); }],
       ["检查已下载修改器更新", "批量检测 FLiNG 新版", () => { switchView("library"); void checkUpdates(false); }],
       ["切换明暗主题", "暗色 / 浅色模式互切", () => { setTheme(!document.body.classList.contains("theme-light")); render(); }],
@@ -3110,7 +3113,7 @@ function openCommandPalette() {
   setTimeout(() => input.focus(), 20);
 }
 
-$("btn-overlay").onclick = () => void invoke("toggle_overlay", { focus: true }).catch((err) => notify(String(err), "error"));
+$("btn-overlay").onclick = () => void invoke("toggle_overlay", { focus: false }).catch((err) => notify(String(err), "error"));
 $("btn-cmd").onclick = openCommandPalette;
 $("btn-help").onclick = openHelp;
 $("btn-about").onclick = openAbout;
@@ -3432,15 +3435,11 @@ void (async () => {
 setInterval(pollRunning, 6000);
 void checkForAppUpdate();
 setInterval(checkForAppUpdate, 60 * 60 * 1000);
-setInterval(async () => {
+setInterval(() => {
   const current = selection;
-  if (!current?.panel || document.hidden || current.panelPolling) return;
-  current.panelPolling = true;
-  try {
-    await refreshTrainerPanel(current);
-  } finally {
-    current.panelPolling = false;
-  }
+  if (!current?.panel || document.hidden || current.panelRefresh) return;
+  const interval = current.tab === "panel" && document.hasFocus() ? 1000 : 6000;
+  if (Date.now() - current.lastPanelRead >= interval) void refreshTrainerPanel(current);
 }, 1000);
 
 /* ----------------------------------------------------- gamepad navigation */

@@ -76,49 +76,31 @@ button:disabled {
   padding: 2px;
 }
 
-/* ---------------- Collapsed Mini Capsule ---------------- */
-.ov-capsule {
+/* The native window shrinks to the same 48px square as this target. */
+.ov-orb {
   width: 100%;
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 8px 0 12px;
-  border-radius: 999px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
   background: var(--ov-bg);
   border: 1px solid var(--ov-border-strong);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.12);
 }
 
-.ov-capsule[hidden] {
-  display: none !important;
+.ov-orb img {
+  width: 72%;
+  height: 72%;
+  border-radius: 50%;
+  pointer-events: none;
 }
 
-.ov-cap-drag {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  cursor: grab;
+.ov-orb:focus-visible {
+  outline: 2px solid var(--ov-accent);
+  outline-offset: -3px;
 }
 
-.ov-cap-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ov-cap-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
+.ov-orb[hidden] { display: none; }
 
 .ov-cap-btn {
   height: 26px;
@@ -142,18 +124,6 @@ button:disabled {
   filter: brightness(1.08);
 }
 
-.ov-cap-btn.icon {
-  width: 26px;
-  padding: 0;
-  color: var(--ov-muted);
-}
-
-.ov-cap-btn.icon:hover {
-  color: #fff;
-  background: rgba(239, 68, 68, 0.85);
-  border-color: transparent;
-}
-
 /* ---------------- Status Dot & Badges ---------------- */
 .ov-dot {
   width: 8px;
@@ -171,17 +141,6 @@ button:disabled {
 .ov-dot.waiting {
   background: var(--ov-amber);
   box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
-}
-
-.ov-badge {
-  flex-shrink: 0;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 700;
-  background: var(--ov-green-soft);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
 /* ---------------- Expanded Control Pod ---------------- */
@@ -281,10 +240,8 @@ button:disabled {
 /* ---------------- Toolbar & Presets ---------------- */
 .ov-toolbar {
   flex: none;
-  padding: 6px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  padding: 8px 10px;
+  display: grid;
   gap: 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
@@ -294,8 +251,8 @@ button:disabled {
 }
 
 .ov-pills {
-  display: inline-flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   min-width: 0;
 }
@@ -322,7 +279,7 @@ button:disabled {
 }
 
 .ov-search {
-  width: 96px;
+  width: 100%;
   height: 24px;
   padding: 0 8px;
   border-radius: 6px;
@@ -334,7 +291,6 @@ button:disabled {
 }
 
 .ov-search:focus {
-  width: 116px;
   border-color: var(--ov-accent);
 }
 
@@ -692,4 +648,9 @@ button:disabled {
   background: var(--ov-accent);
   color: var(--ov-accent-ink);
   border-color: transparent;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ov-pod:not([hidden]) { animation: ov-reveal 120ms ease-out; }
+  @keyframes ov-reveal { from { opacity: 0.75; } to { opacity: 1; } }
 }

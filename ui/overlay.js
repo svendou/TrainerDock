@@ -21,12 +21,21 @@ let filesByGame = {};
 let activeSession = null;
 let panelInfo = null;
 let nativeControls = [];
-let collapsed = false;
-let pinnedOpen = true;
-let filterMode = "smart";
+let collapsed = true;
+let overlayVisible = false;
+let stateRevision = 0;
+let pinnedOpen = false;
+let filterMode = "all";
 let searchQuery = "";
 let kbIndex = -1;
-let busyUntil = 0;
+let hoverTimer = null;
+let leaveTimer = null;
+let changingShape = false;
+let hoverBlockedUntil = 0;
+let refreshPromise = null;
+let refreshAgain = false;
+let libraryReadAt = 0;
+let presetBusy = false;
 let pollTimer = null;
 let toastTimer = null;
 let lastRenderSig = "";
@@ -73,7 +82,7 @@ function reloadSharedStorage() {
   try {
     const accent = localStorage.getItem("trainerdock.accent") || "titanium";
     document.body.dataset.accent = accent;
-    pinnedOpen = localStorage.getItem("trainerdock.overlayAutoCollapse") !== "1";
+    pinnedOpen = localStorage.getItem("trainerdock.overlayAutoCollapse") === "0";
     syncPinButton();
 
     metadata.clear();
@@ -113,7 +122,8 @@ function syncPinButton() {
   const btn = $("ov-btn-pin");
   if (!btn) return;
   btn.classList.toggle("active", pinnedOpen);
-  btn.title = pinnedOpen ? "当前：常驻展开（点击改为切回游戏自动收为小胶囊）" : "当前：失焦自动收为胶囊（点击改为常驻展开）";
+  btn.setAttribute("aria-pressed", String(pinnedOpen));
+  btn.title = pinnedOpen ? "取消固定，移出后自动收起" : "固定展开面板";
 }
 
 function formatOverlayShortcut(raw) {
@@ -199,7 +209,7 @@ async function applyControl(trainerId, item, changes) {
   const field = JSON.stringify([item.key, item.label]);
   if (pendingFields.has(field)) return;
   pendingFields.add(field);
-  busyUntil = Date.now() + 800;
+  clearTimeout(leaveTimer);
   try {
     if (item.enabled !== undefined) {
       const res = await invoke("apply_trainer_panel_control", {
@@ -225,15 +235,16 @@ async function applyControl(trainerId, item, changes) {
     flashHint(String(err), true);
   } finally {
     pendingFields.delete(field);
-    busyUntil = Date.now() + 350;
+    scheduleCollapse();
     lastRenderSig = "";
     render();
-    setTimeout(() => void refreshState(true), 220);
+    void refreshState();
   }
 }
 
 async function applyPreset(trainerId, preset) {
-  busyUntil = Date.now() + 1500;
+  if (presetBusy) return;
+  presetBusy = true;
   let okCount = 0;
   for (const item of preset.controls || []) {
     try {
@@ -244,46 +255,32 @@ async function applyPreset(trainerId, preset) {
       okCount++;
     } catch {}
   }
+  presetBusy = false;
+  scheduleCollapse();
   if (okCount > 0) {
     flashHint("已启用预设「" + preset.name + "」（" + okCount + " 项）");
     syncChannel?.postMessage({ type: "panel-changed", id: trainerId });
-    await refreshState(true);
+    await refreshState();
   } else {
     flashHint("未能应用预设，请确认游戏已连接", true);
   }
 }
 
 async function quickLaunchFromOverlay(id, file) {
-  busyUntil = Date.now() + 1500;
+  clearTimeout(leaveTimer);
   try {
     flashHint("正在后台启动修改器…");
     await invoke("launch_trainer", { id, key: file.key, rootId: file.rootId, panelMode: true });
     syncChannel?.postMessage({ type: "panel-changed", id });
-    await refreshState(true);
+    await refreshState();
     flashHint("已启动修改器，连接游戏后即可直接开关");
   } catch (err) {
     flashHint(String(err), true);
   }
 }
 
-function syncWindowHeight() {
-  if (collapsed) return;
-  const pod = $("ov-pod");
-  const body = $("ov-body");
-  if (!pod || !body) return;
-  const chromeH = 44
-    + ($("ov-toolbar").hidden ? 0 : $("ov-toolbar").offsetHeight)
-    + ($("ov-presets").hidden ? 0 : $("ov-presets").offsetHeight)
-    + 30;
-  const contentH = body.scrollHeight + 4;
-  const desired = Math.max(192, Math.min(520, chromeH + contentH + 6));
-  void invoke("resize_overlay", { height: desired }).catch(() => {});
-}
-
 function visibleControlsFor(trainerId, items) {
   const pinnedSet = pinnedControls.get(trainerId) || new Set();
-  const hasSmartItems = items.some((it) => it.checked === true || pinnedSet.has(JSON.stringify([it.key, it.label])));
-  const effectiveFilter = filterMode === "smart" && !hasSmartItems ? "all" : filterMode;
   const q = normalized(searchQuery);
   return [...items]
     .sort((a, b) => {
@@ -294,8 +291,10 @@ function visibleControlsFor(trainerId, items) {
     })
     .filter((it) => {
       const field = JSON.stringify([it.key, it.label]);
-      if (effectiveFilter === "smart" && !(it.checked === true || pinnedSet.has(field))) return false;
-      if (effectiveFilter === "active" && it.checked !== true) return false;
+      if (filterMode === "active" && it.checked !== true) return false;
+      if (filterMode === "pinned" && !pinnedSet.has(field)) return false;
+      if (!["all", "active", "pinned"].includes(filterMode) &&
+          controlCategory(it.label, translatedOptions.get(it.label) || it.label) !== filterMode) return false;
       if (!q) return true;
       const zh = translatedOptions.get(it.label) || "";
       return normalized((it.key || "") + " " + it.label + " " + zh).includes(q);
@@ -463,8 +462,7 @@ function renderIdleBody() {
 }
 
 function render(force = false) {
-  $("ov-capsule").hidden = !collapsed;
-  $("ov-pod").hidden = collapsed;
+  if (!canReadPanel()) return;
   if (!$("ov-foot-hint").classList.contains("toast-ok") && !$("ov-foot-hint").classList.contains("toast-err")) {
     $("ov-foot-hint").textContent = defaultHintText();
   }
@@ -485,22 +483,7 @@ function render(force = false) {
           ? "检测到游戏，等待挂载"
           : "等待游戏启动";
 
-  // Capsule state
-  const dotClass = "ov-dot" + (!session ? "" : connected ? " connected" : " waiting");
-  $("ov-cap-dot").className = dotClass;
-  $("ov-cap-title").textContent = title;
-  const capBadge = $("ov-cap-badge");
-  if (activeCount > 0) {
-    capBadge.hidden = false;
-    capBadge.textContent = "已开 " + activeCount;
-  } else {
-    capBadge.hidden = true;
-  }
-
-  if (collapsed) return;
-
-  // Expanded pod header
-  $("ov-head-dot").className = dotClass;
+  $("ov-head-dot").className = "ov-dot" + (!session ? "" : connected ? " connected" : " waiting");
   $("ov-head-title").textContent = session ? title : "悬浮控制舱";
   $("ov-head-sub").textContent = connText;
 
@@ -518,41 +501,36 @@ function render(force = false) {
     shortcuts,
     [...(pinnedControls.get(trainerId) || [])],
     prefs?.hotkeyBindings?.[trainerId] || [],
-    Object.keys(filesByGame).length,
+    session ? null : filesByGame,
+    trainerPresets.get(trainerId)?.items,
     translatedOptions.size
   ]);
-  if (!force && (sig === lastRenderSig || typingNumber)) return;
+  if (sig === lastRenderSig || (!force && typingNumber && connected)) return;
   lastRenderSig = sig;
 
   if (!session) {
     renderIdleBody();
-    syncWindowHeight();
     return;
   }
 
   if (shortcuts.length) void ensureTranslations(trainerId, shortcuts);
 
   const pinnedSet = pinnedControls.get(trainerId) || new Set();
-  const smartCount = shortcuts.filter((it) => it.checked === true || pinnedSet.has(JSON.stringify([it.key, it.label]))).length;
   $("ov-toolbar").hidden = shortcuts.length === 0;
   if (shortcuts.length) {
-    const pillSpecs = [
-      ["smart", "常用/已开" + (smartCount ? " " + smartCount : "")],
-      ["all", "全部 " + shortcuts.length],
-      ...(activeCount ? [["active", "已开 " + activeCount]] : [])
-    ];
-    const effective = filterMode === "smart" && !smartCount ? "all" : filterMode;
-    $("ov-pills").replaceChildren(...pillSpecs.map(([key, label]) =>
+    const pillSpecs = panelFilters(shortcuts.length, activeCount, pinnedSet.size);
+    $("ov-pills").replaceChildren(...pillSpecs.map(([key, label, count]) =>
       h("button", {
         type: "button",
-        class: "ov-pill" + (effective === key ? " active" : ""),
+        class: "ov-pill" + (filterMode === key ? " active" : ""),
+        "aria-pressed": String(filterMode === key),
         onclick: () => {
           filterMode = key;
           kbIndex = -1;
           lastRenderSig = "";
           render(true);
         }
-      }, label)
+      }, count ? label + " " + count : label)
     ));
   }
 
@@ -616,56 +594,137 @@ function render(force = false) {
     children.push(...visible.map((item, idx) => renderControlRow(trainerId, item, idx, connected)));
   }
 
+  const scroll = body.scrollTop;
   body.replaceChildren(...children);
-  syncWindowHeight();
+  body.scrollTop = scroll;
 }
 
-async function refreshState(force = false) {
-  if (document.hidden && !force) return;
-  try {
-    const [nextPrefs, nextActive] = await Promise.all([
-      prefs ? Promise.resolve(prefs) : invoke("get_settings").catch(() => null),
-      invoke("active_panel_session").catch(() => null)
+function canReadPanel() {
+  return overlayVisible && !collapsed && !document.hidden;
+}
+
+async function readPanel(revision) {
+  const [settings, next] = await Promise.all([
+    prefs || invoke("get_settings"),
+    invoke("active_panel_session")
+  ]);
+  if (revision !== stateRevision || !canReadPanel()) return;
+  prefs = settings;
+  const same = next && activeSession && next.id === activeSession.id &&
+    next.key === activeSession.key && next.rootId === activeSession.rootId;
+  if (!same && (activeSession || next)) {
+    drafts.clear();
+    kbIndex = -1;
+    panelInfo = null;
+    nativeControls = [];
+    filterMode = "all";
+    searchQuery = $("ov-search").value = "";
+    $("ov-body").scrollTop = 0;
+  }
+  activeSession = next;
+  if (next) {
+    const [info, controls] = await Promise.all([
+      panelInfo || invoke("trainer_panel", { id: next.id }).catch(() => null),
+      next.ready ? invoke("trainer_panel_controls", { id: next.id }).catch(() => nativeControls) : []
     ]);
-    if (nextPrefs) prefs = nextPrefs;
-    activeSession = nextActive;
-    if (nextActive) {
-      const [pInfo, ctrls] = await Promise.all([
-        invoke("trainer_panel", { id: nextActive.id }).catch(() => null),
-        nextActive.ready ? invoke("trainer_panel_controls", { id: nextActive.id }).catch(() => []) : Promise.resolve([])
-      ]);
-      panelInfo = pInfo;
-      nativeControls = Array.isArray(ctrls) ? ctrls : [];
-    } else {
-      panelInfo = null;
-      nativeControls = [];
-      filesByGame = await invoke("local_library").catch(() => ({}));
-    }
-    render(force);
-  } catch {}
+    if (revision !== stateRevision || !canReadPanel()) return;
+    panelInfo = info;
+    nativeControls = controls;
+  } else if (!libraryReadAt || Date.now() - libraryReadAt > 30000) {
+    const files = await invoke("local_library");
+    if (revision !== stateRevision || !canReadPanel()) return;
+    filesByGame = files;
+    libraryReadAt = Date.now();
+  }
+  render();
 }
 
-function syncPolling() {
-  clearInterval(pollTimer);
-  pollTimer = null;
-  if (!document.hidden) {
-    pollTimer = setInterval(() => void refreshState(false), 1200);
+function refreshState() {
+  clearTimeout(pollTimer);
+  if (!canReadPanel()) return;
+  if (refreshPromise) {
+    refreshAgain = true;
+    return refreshPromise;
+  }
+  refreshPromise = (async () => {
+    do {
+      refreshAgain = false;
+      try {
+        await readPanel(stateRevision);
+      } catch (error) {
+        if (canReadPanel()) flashHint(String(error), true);
+      }
+    } while (refreshAgain && canReadPanel());
+  })().finally(() => {
+    refreshPromise = null;
+    if (canReadPanel()) pollTimer = setTimeout(refreshState, activeSession ? 1500 : 4000);
+  });
+  return refreshPromise;
+}
+
+function syncVisibility() {
+  stateRevision++;
+  clearTimeout(pollTimer);
+  clearTimeout(hoverTimer);
+  clearTimeout(leaveTimer);
+  $("ov-orb").hidden = !collapsed;
+  $("ov-pod").hidden = collapsed;
+  if (!canReadPanel()) return;
+  reloadSharedStorage();
+  prefs = null;
+  libraryReadAt = 0;
+  lastRenderSig = "";
+  // The session may have changed while the orb was idle.
+  $("ov-toolbar").hidden = $("ov-presets").hidden = true;
+  $("ov-head-title").textContent = "悬浮控制面板";
+  $("ov-head-sub").textContent = "正在读取…";
+  $("ov-body").replaceChildren();
+  void refreshState();
+}
+
+function acceptStatus(status) {
+  if (!status || (overlayVisible === status.visible && collapsed === status.collapsed)) return;
+  overlayVisible = status.visible;
+  collapsed = status.collapsed;
+  syncVisibility();
+}
+
+async function changeShape(compact, restoreFocus = false) {
+  if (changingShape || !overlayVisible || collapsed === compact) return;
+  changingShape = true;
+  if (compact) hoverBlockedUntil = performance.now() + 350;
+  try {
+    await invoke("set_overlay_collapsed", { collapsed: compact, restoreFocus });
+  } catch (error) {
+    flashHint(String(error), true);
+  } finally {
+    changingShape = false;
   }
 }
 
-/* ---------------- Wire UI Controls & Events ---------------- */
+function scheduleCollapse() {
+  clearTimeout(leaveTimer);
+  if (pinnedOpen || !canReadPanel()) return;
+  leaveTimer = setTimeout(() => {
+    if (pinnedOpen || !canReadPanel() || $("ov-root").matches(":hover") ||
+        pendingFields.size || presetBusy ||
+        (document.hasFocus() && document.activeElement?.tagName === "INPUT")) return;
+    void changeShape(true, document.hasFocus());
+  }, 420);
+}
 
-$("ov-cap-expand").addEventListener("click", async () => {
-  busyUntil = Date.now() + 500;
-  const st = await invoke("set_overlay_collapsed", { collapsed: false, restoreFocus: false });
-  collapsed = Boolean(st?.collapsed);
-  lastRenderSig = "";
-  await refreshState(true);
+const orb = $("ov-orb");
+orb.addEventListener("pointerenter", () => {
+  clearTimeout(hoverTimer);
+  if (performance.now() >= hoverBlockedUntil) hoverTimer = setTimeout(() => void changeShape(false), 130);
 });
+orb.addEventListener("pointerleave", () => clearTimeout(hoverTimer));
+orb.addEventListener("click", () => void changeShape(false));
 
-$("ov-cap-close").addEventListener("click", () => {
-  void invoke("hide_overlay", { restoreFocus: true });
-});
+$("ov-root").addEventListener("pointerenter", () => clearTimeout(leaveTimer));
+$("ov-root").addEventListener("pointerleave", scheduleCollapse);
+document.addEventListener("focusout", scheduleCollapse);
+window.addEventListener("blur", scheduleCollapse);
 
 $("ov-btn-pin").addEventListener("click", () => {
   pinnedOpen = !pinnedOpen;
@@ -673,18 +732,14 @@ $("ov-btn-pin").addEventListener("click", () => {
     localStorage.setItem("trainerdock.overlayAutoCollapse", pinnedOpen ? "0" : "1");
   } catch {}
   syncPinButton();
-  flashHint(pinnedOpen ? "已固定展开面板" : "切回游戏时将自动折叠为胶囊");
+  scheduleCollapse();
+  flashHint(pinnedOpen ? "已固定展开面板" : "移出后自动收起");
 });
 
-$("ov-btn-collapse").addEventListener("click", async () => {
-  const st = await invoke("set_overlay_collapsed", { collapsed: true, restoreFocus: true });
-  collapsed = Boolean(st?.collapsed);
-  render(true);
-});
+$("ov-btn-collapse").addEventListener("click", () => void changeShape(true, true));
 
 $("ov-btn-main").addEventListener("click", () => {
   const id = activeSession?.id ?? null;
-  syncChannel?.postMessage({ type: "open-trainer", id });
   void invoke("open_main_from_overlay", { trainerId: id });
 });
 
@@ -692,35 +747,13 @@ $("ov-btn-hide").addEventListener("click", () => {
   void invoke("hide_overlay", { restoreFocus: true });
 });
 
-$("ov-btn-back").addEventListener("click", async () => {
-  if (!pinnedOpen) {
-    const st = await invoke("set_overlay_collapsed", { collapsed: true, restoreFocus: true });
-    collapsed = Boolean(st?.collapsed);
-    render(true);
-  } else {
-    await invoke("hide_overlay", { restoreFocus: true });
-  }
-});
+$("ov-btn-back").addEventListener("click", () => void changeShape(true, true));
 
 $("ov-search").addEventListener("input", (e) => {
   searchQuery = e.target.value.trim();
   kbIndex = -1;
   lastRenderSig = "";
   render(true);
-});
-
-window.addEventListener("blur", () => {
-  if (!pinnedOpen && !collapsed && Date.now() > busyUntil && !document.hidden) {
-    setTimeout(async () => {
-      if (!document.hasFocus() && !pinnedOpen && !collapsed && Date.now() > busyUntil) {
-        const st = await invoke("set_overlay_collapsed", { collapsed: true, restoreFocus: false }).catch(() => null);
-        if (st) {
-          collapsed = Boolean(st.collapsed);
-          render(true);
-        }
-      }
-    }, 180);
-  }
 });
 
 document.addEventListener("keydown", (e) => {
@@ -756,50 +789,39 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-document.addEventListener("visibilitychange", () => {
-  syncPolling();
-  if (!document.hidden) {
-    reloadSharedStorage();
+document.addEventListener("visibilitychange", syncVisibility);
+
+function sharedDataChanged(settingsChanged = false) {
+  if (!canReadPanel()) return;
+  reloadSharedStorage();
+  lastRenderSig = "";
+  if (settingsChanged) {
     prefs = null;
-    void refreshState(true);
+    void refreshState();
+  } else {
+    render();
   }
-});
-
-window.addEventListener("storage", () => {
-  reloadSharedStorage();
-  prefs = null;
-  lastRenderSig = "";
-  void refreshState(true);
-});
-
-syncChannel?.addEventListener("message", () => {
-  reloadSharedStorage();
-  prefs = null;
-  lastRenderSig = "";
-  void refreshState(true);
-});
-
-if (tauriEvent?.listen) {
-  void tauriEvent.listen("overlay:state", ({ payload }) => {
-    collapsed = Boolean(payload?.collapsed);
-    reloadSharedStorage();
-    prefs = null;
-    lastRenderSig = "";
-    if (payload?.visible) void refreshState(true);
-    else render(true);
-  });
-  void tauriEvent.listen("panel:updated", () => {
-    lastRenderSig = "";
-    void refreshState(true);
-  });
 }
 
+const overlayStorageKeys = new Set([
+  "trainerdock.accent", "trainerdock.library.v1", "trainerdock.optionTranslations",
+  "trainerdock.pinnedControls.v1", "trainerdock.presets.v1", "trainerdock.recentPlayed.v1",
+  "trainerdock.overlayAutoCollapse"
+]);
+window.addEventListener("storage", (event) => {
+  if (event.key && !overlayStorageKeys.has(event.key)) return;
+  if (event.key === "trainerdock.library.v1") libraryReadAt = 0;
+  sharedDataChanged();
+});
+
+syncChannel?.addEventListener("message", ({ data }) => {
+  sharedDataChanged(data?.type === "panel-changed" || data?.type === "settings-changed");
+});
+
 (async function init() {
-  reloadSharedStorage();
-  try {
-    const st = await invoke("overlay_status");
-    collapsed = Boolean(st?.collapsed);
-  } catch {}
-  await refreshState(true);
-  syncPolling();
+  await tauriEvent.listen("overlay:state", ({ payload }) => acceptStatus(payload));
+  await tauriEvent.listen("panel:updated", () => void refreshState());
+  const revision = stateRevision;
+  const status = await invoke("overlay_status");
+  if (revision === stateRevision) acceptStatus(status);
 })();
