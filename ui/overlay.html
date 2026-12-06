@@ -23,14 +23,13 @@
           <span class="ov-dot" id="ov-head-dot" data-tauri-drag-region></span>
           <div class="ov-head-titles" data-tauri-drag-region>
             <strong id="ov-head-title" data-tauri-drag-region>悬浮控制舱</strong>
-            <span id="ov-head-sub" data-tauri-drag-region>准备就绪</span>
+            <span id="ov-head-sub" data-tauri-drag-region>正在读取…</span>
           </div>
         </div>
         <div class="ov-head-actions">
           <button type="button" class="ov-icon-btn" id="ov-btn-pin" title="固定展开面板" aria-label="固定展开">📌</button>
           <button type="button" class="ov-icon-btn" id="ov-btn-collapse" title="收起为悬浮球" aria-label="收起为悬浮球">—</button>
           <button type="button" class="ov-icon-btn" id="ov-btn-main" title="打开 TrainerDock 主窗口" aria-label="打开主窗口">↗</button>
-          <button type="button" class="ov-icon-btn close" id="ov-btn-hide" title="隐藏并回到游戏" aria-label="隐藏悬浮窗">✕</button>
         </div>
       </header>
 
@@ -41,7 +40,7 @@
 
       <div class="ov-presets" id="ov-presets" hidden></div>
 
-      <main class="ov-body" id="ov-body"></main>
+      <main class="ov-body" id="ov-body"><div class="ov-empty" role="status">正在读取修改器功能…</div></main>
 
       <footer class="ov-footer">
         <span class="ov-foot-hint" id="ov-foot-hint">按 Alt + ~ 呼出或收起回游戏</span>

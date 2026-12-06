@@ -92,6 +92,14 @@ mod imp {
         focus: bool,
         auto_presented: bool,
     ) -> Result<OverlayStatus, String> {
+        if !app
+            .state::<crate::settings::Store>()
+            .settings()?
+            .options
+            .overlay_enabled
+        {
+            return Err("悬浮小窗已关闭，可在设置中开启。".into());
+        }
         let ext_fg = external_foreground_hwnd();
         let window = app
             .get_webview_window(OVERLAY_LABEL)
@@ -195,10 +203,10 @@ mod imp {
         let cur = status(app);
         if !cur.visible {
             present(app, !focus, focus, false)
-        } else if cur.collapsed && focus {
-            present(app, false, true, false)
+        } else if cur.collapsed {
+            present(app, false, focus, false)
         } else {
-            Ok(dismiss(app, focus))
+            set_collapsed(app, true, focus)
         }
     }
 
@@ -236,6 +244,7 @@ mod imp {
     }
 
     pub fn notify_session_ended(app: &AppHandle) {
+        let _ = app.emit("overlay:session-ended", ());
         let _ = app.emit("panel:updated", 0u64);
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {

@@ -232,11 +232,6 @@ button:disabled {
   color: var(--ov-accent);
 }
 
-.ov-icon-btn.close:hover {
-  background: rgba(239, 68, 68, 0.86);
-  color: #fff;
-}
-
 /* ---------------- Toolbar & Presets ---------------- */
 .ov-toolbar {
   flex: none;

@@ -76,7 +76,17 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-open" => restore(app),
             "tray-overlay" => {
-                let _ = crate::overlay::toggle(app, false);
+                if app
+                    .state::<crate::settings::Store>()
+                    .settings()
+                    .is_ok_and(|s| !s.options.overlay_enabled)
+                {
+                    use tauri::Emitter;
+                    restore(app);
+                    let _ = app.emit_to("main", "main:open-overlay-settings", ());
+                } else {
+                    let _ = crate::overlay::toggle(app, false);
+                }
             }
             "tray-toggle-trainer" => {
                 let store = app.state::<crate::settings::Store>();

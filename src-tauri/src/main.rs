@@ -409,7 +409,12 @@ fn save_options(
     app: AppHandle,
     state: State<'_, Store>,
 ) -> Result<Preferences, String> {
+    let overlay_enabled = options.overlay_enabled;
     state.set_options(options)?;
+    #[cfg(windows)]
+    if !overlay_enabled && overlay::overlay_status(app.clone()).visible {
+        overlay::dismiss(&app, false);
+    }
     app.state::<hotkeys::GlobalHotkeys>().refresh(&app);
     state.preferences()
 }
@@ -911,7 +916,11 @@ fn main() {
                 api.prevent_close();
                 #[cfg(windows)]
                 {
-                    overlay::dismiss(window.app_handle(), true);
+                    let _ = overlay::set_overlay_collapsed(
+                        window.app_handle().clone(),
+                        true,
+                        Some(true),
+                    );
                 }
             }
             _ => {}

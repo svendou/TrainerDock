@@ -24,6 +24,7 @@ let nativeControls = [];
 let collapsed = true;
 let overlayVisible = false;
 let stateRevision = 0;
+let sharedStorageDirty = true;
 let pinnedOpen = false;
 let filterMode = "all";
 let searchQuery = "";
@@ -140,11 +141,13 @@ function flashHint(text, isError = false) {
   if (!el) return;
   clearTimeout(toastTimer);
   el.textContent = text;
+  el.title = text;
   el.classList.toggle("toast-ok", !isError);
   el.classList.toggle("toast-err", isError);
   toastTimer = setTimeout(() => {
     el.classList.remove("toast-ok", "toast-err");
     el.textContent = defaultHintText();
+    el.removeAttribute("title");
   }, isError ? 4200 : 2200);
 }
 
@@ -600,7 +603,7 @@ async function readPanel(revision) {
   if (revision !== stateRevision || !canReadPanel()) return;
   prefs = settings;
   const same = next && activeSession && next.id === activeSession.id &&
-    next.key === activeSession.key && next.rootId === activeSession.rootId;
+    next.instanceId === activeSession.instanceId && next.key === activeSession.key && next.rootId === activeSession.rootId;
   if (!same && (activeSession || next)) {
     if (activeSession) clearGameLaunch(activeSession.id);
     drafts.clear();
@@ -611,12 +614,20 @@ async function readPanel(revision) {
     searchQuery = $("ov-search").value = "";
     $("ov-body").scrollTop = 0;
   }
+  const changedSession = !same && Boolean(activeSession || next);
   activeSession = next;
+  if (changedSession) {
+    lastRenderSig = "";
+    render(true);
+  }
   if (next && next.gameConnection !== "waitingForGame") clearGameLaunch(next.id);
   if (next) {
     const [info, controls] = await Promise.all([
       panelInfo || invoke("trainer_panel", { id: next.id }).catch(() => null),
-      next.ready ? invoke("trainer_panel_controls", { id: next.id }).catch(() => nativeControls) : []
+      next.ready ? invoke("trainer_panel_controls", { id: next.id }).catch((error) => {
+        if (same && nativeControls.length) throw error;
+        return [];
+      }) : []
     ]);
     if (revision !== stateRevision || !canReadPanel()) return;
     panelInfo = info;
@@ -628,6 +639,7 @@ async function readPanel(revision) {
     libraryReadAt = Date.now();
   }
   render();
+  $("ov-body").inert = $("ov-presets").inert = false;
 }
 
 function refreshState() {
@@ -660,16 +672,14 @@ function syncVisibility() {
   clearTimeout(leaveTimer);
   $("ov-orb").hidden = !collapsed;
   $("ov-pod").hidden = collapsed;
+  // Keep the last rendered list and scroll position while verifying the session.
+  $("ov-body").inert = $("ov-presets").inert = true;
   if (!canReadPanel()) return;
-  reloadSharedStorage();
-  prefs = null;
-  libraryReadAt = 0;
-  lastRenderSig = "";
-  // The session may have changed while the orb was idle.
-  $("ov-toolbar").hidden = $("ov-presets").hidden = true;
-  $("ov-head-title").textContent = "悬浮控制面板";
-  $("ov-head-sub").textContent = "正在读取…";
-  $("ov-body").replaceChildren();
+  if (sharedStorageDirty) {
+    reloadSharedStorage();
+    sharedStorageDirty = false;
+    lastRenderSig = "";
+  }
   void refreshState();
 }
 
@@ -734,10 +744,6 @@ $("ov-btn-main").addEventListener("click", () => {
   void invoke("open_main_from_overlay", { trainerId: id });
 });
 
-$("ov-btn-hide").addEventListener("click", () => {
-  void invoke("hide_overlay", { restoreFocus: true });
-});
-
 $("ov-btn-back").addEventListener("click", () => void changeShape(true, true));
 
 $("ov-search").addEventListener("input", (e) => {
@@ -757,11 +763,11 @@ document.addEventListener("keydown", (e) => {
       render(true);
       return;
     }
-    void invoke("hide_overlay", { restoreFocus: true });
+    void changeShape(true, true);
     return;
   }
   const inInput = document.activeElement?.tagName === "INPUT";
-  if (inInput) return;
+  if (inInput || $("ov-body").inert) return;
   const rows = [...document.querySelectorAll("#ov-body .ov-row")];
   if (!rows.length) return;
   if (e.key === "ArrowDown") {
@@ -783,11 +789,14 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("visibilitychange", syncVisibility);
 
 function sharedDataChanged(settingsChanged = false) {
-  if (!canReadPanel()) return;
+  if (settingsChanged) prefs = null;
+  if (!canReadPanel()) {
+    sharedStorageDirty = true;
+    return;
+  }
   reloadSharedStorage();
   lastRenderSig = "";
   if (settingsChanged) {
-    prefs = null;
     void refreshState();
   } else {
     render();
@@ -811,6 +820,25 @@ syncChannel?.addEventListener("message", ({ data }) => {
 
 (async function init() {
   await tauriEvent.listen("overlay:state", ({ payload }) => acceptStatus(payload));
+  await tauriEvent.listen("overlay:session-ended", () => {
+    stateRevision++;
+    if (activeSession) clearGameLaunch(activeSession.id);
+    activeSession = panelInfo = null;
+    nativeControls = [];
+    drafts.clear();
+    filterMode = "all";
+    searchQuery = $("ov-search").value = "";
+    kbIndex = -1;
+    $("ov-body").inert = $("ov-presets").inert = true;
+    $("ov-toolbar").hidden = $("ov-presets").hidden = true;
+    $("ov-head-title").textContent = "悬浮控制面板";
+    $("ov-head-sub").textContent = "未启动修改器";
+    $("ov-head-dot").className = "ov-dot";
+    $("ov-body").replaceChildren();
+    libraryReadAt = 0;
+    lastRenderSig = "";
+    void refreshState();
+  });
   await tauriEvent.listen("panel:updated", () => void refreshState());
   const revision = stateRevision;
   const status = await invoke("overlay_status");

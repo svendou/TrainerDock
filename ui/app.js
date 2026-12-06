@@ -48,6 +48,7 @@ const matchCache = new Map();
 const pinnedControls = new Map();
 const trainerPresets = new Map();
 let activePanelSession = null;
+let overlayShown = false;
 const trainerStops = new Map();
 const startingTogether = new Set();
 let runningRead = 0;
@@ -1106,6 +1107,43 @@ function renderSidebarLivePod() {
   pod.hidden = false;
 }
 
+function openOverlaySetting() {
+  switchView("settings");
+  const input = document.querySelector('input[aria-label="启用游戏内悬浮窗"]');
+  input?.scrollIntoView({ block: "center" });
+  input?.focus({ preventScroll: true });
+}
+
+async function openOverlay() {
+  if (prefs?.options?.overlayEnabled === false) {
+    openOverlaySetting();
+    return;
+  }
+  await invoke("show_overlay", { collapsed: !overlayShown, focus: overlayShown });
+}
+
+function syncOverlayEntry(node) {
+  const enabled = prefs?.options?.overlayEnabled !== false;
+  const shown = enabled && overlayShown;
+  const label = !enabled ? "悬浮窗已关闭" : shown ? "悬浮窗已开启" : "显示悬浮球";
+  const text = node.querySelector(".overlay-entry-label");
+  if (text) text.textContent = label;
+  node.classList.toggle("overlay-visible", shown);
+  node.title = !enabled ? "前往设置开启悬浮窗" : shown ? "展开悬浮控制面板" : "显示悬浮球";
+  node.setAttribute("aria-label", label + "，" + node.title);
+}
+
+function syncOverlayEntries() {
+  for (const node of document.querySelectorAll(".overlay-entry, #btn-overlay")) syncOverlayEntry(node);
+}
+
+function overlayEntry() {
+  const node = button(h("span", "overlay-entry-label"), openOverlay, "secondary", "pip");
+  node.classList.add("overlay-entry");
+  syncOverlayEntry(node);
+  return node;
+}
+
 function renderActiveSessionBar() {
   renderSidebarLivePod();
   const bar = $("active-session-bar");
@@ -1125,7 +1163,7 @@ function renderActiveSessionBar() {
     actions.append(gameLaunchActions(active.id));
   }
   actions.append(
-    button("悬浮小窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
+    overlayEntry(),
     button("打开控制面板", () => openDetails(trainer, null, "panel"), "secondary"),
     button(active.background ? "显示原窗口" : "转入后台", async () => {
       await invoke("set_trainer_panel_background", { id: active.id, background: !active.background });
@@ -1765,12 +1803,14 @@ function renderSecurity() {
 
 async function loadSettings() {
   prefs = await invoke("get_settings");
+  syncOverlayEntries();
   updateChrome();
   if (view === "settings") render();
 }
 
 async function saveOptions(patch) {
   prefs = await invoke("save_options", { options: { ...prefs.options, ...patch } });
+  syncOverlayEntries();
   updateChrome();
   pumpQueue();
 }
@@ -1951,12 +1991,12 @@ function renderSettings() {
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时"))),
     panel("sec-behavior", "运行与自动化", "game",
       settingsRow("游戏内悬浮控制小窗", "启用全局热键，在无边框全屏游戏上方直接开关功能与调节数值，免切屏操作。",
-        button("预览悬浮窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
         toggle(options.overlayEnabled !== false, "启用游戏内悬浮窗", async (value) => {
           await saveOptions({ overlayEnabled: value });
+          if (value) await invoke("show_overlay", { collapsed: true, focus: false }).catch((err) => notify(String(err), "error"));
           syncChannel?.postMessage({ type: "settings-changed" });
         })),
-      settingsRow("悬浮窗全局呼出热键", "在游戏内按下此组合键即可呼出悬浮窗，再次按下自动隐藏并将焦点归还游戏。",
+      settingsRow("悬浮窗全局呼出热键", "在游戏内按下此组合键即可呼出悬浮窗，再次按下收起为悬浮球并返回游戏。",
         h("span", "kbd", String(options.overlayShortcut || "Alt+`").replace(/\+`$/, "+~")),
         button("修改热键", openOverlayShortcutModal, "secondary")),
       settingsRow("游戏连接后显示悬浮球", "鼠标移到悬浮球上即可展开控制面板。",
@@ -2185,7 +2225,7 @@ function detailActions(current, file) {
     session.gameConnection === "waitingForGame" && (exeName || gameLaunchAttempts.has(trainer.id))
       ? gameLaunchActions(trainer.id)
       : null,
-    action("悬浮小窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
+    overlayEntry(),
     action(session.background ? "显示原窗口" : "转入后台",
       () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }),
       "secondary", null, !session.ready),
@@ -2214,7 +2254,8 @@ function detailActions(current, file) {
     action("原窗口启动", async () => {
       await launchFile(trainer, file, false);
       await pollRunning();
-    }, "ghost")
+    }, "ghost"),
+    current.tab === "panel" ? overlayEntry() : null
   ];
 }
 
@@ -3091,7 +3132,7 @@ function openCommandPalette() {
       });
     }
     const sysActions = [
-      ["打开 / 收起游戏内悬浮小窗", "置顶半透明迷你控制舱 (" + String(prefs?.options?.overlayShortcut || "Alt+`").replace(/\+`$/, "+~") + ")", () => invoke("toggle_overlay", { focus: false })],
+      ["游戏内悬浮小窗", "置顶半透明迷你控制舱 (" + String(prefs?.options?.overlayShortcut || "Alt+`").replace(/\+`$/, "+~") + ")", openOverlay],
       ["扫描本机已安装游戏", "Steam / Xbox / Epic 自动匹配", () => { switchView("library"); void scanGames(true); }],
       ["检查已下载修改器更新", "批量检测 FLiNG 新版", () => { switchView("library"); void checkUpdates(false); }],
       ["切换明暗主题", "暗色 / 浅色模式互切", () => { setTheme(!document.body.classList.contains("theme-light")); render(); }],
@@ -3179,7 +3220,7 @@ function openCommandPalette() {
   setTimeout(() => input.focus(), 20);
 }
 
-$("btn-overlay").onclick = () => void invoke("toggle_overlay", { focus: false }).catch((err) => notify(String(err), "error"));
+$("btn-overlay").onclick = () => void openOverlay().catch((err) => notify(String(err), "error"));
 $("btn-cmd").onclick = openCommandPalette;
 $("btn-help").onclick = openHelp;
 $("btn-about").onclick = openAbout;
@@ -3466,6 +3507,18 @@ syncChannel?.addEventListener("message", (event) => {
 });
 
 if (tauriEvent?.listen) {
+  void (async () => {
+    let received = false;
+    await tauriEvent.listen("overlay:state", ({ payload }) => {
+      received = true;
+      overlayShown = Boolean(payload.visible);
+      syncOverlayEntries();
+    });
+    const status = await invoke("overlay_status");
+    if (!received) overlayShown = status.visible;
+    syncOverlayEntries();
+  })().catch(console.error);
+  void tauriEvent.listen("main:open-overlay-settings", openOverlaySetting);
   void tauriEvent.listen("main:open-trainer", ({ payload }) => {
     if (Number.isSafeInteger(payload)) {
       const trainer = metadata.get(payload);

@@ -337,6 +337,7 @@ pub struct Session {
 #[serde(rename_all = "camelCase")]
 pub struct ActiveSession {
     pub id: u64,
+    pub instance_id: u32,
     pub root_id: String,
     pub key: String,
     pub ready: bool,
@@ -869,6 +870,7 @@ mod windows {
             }
             Some(ActiveSession {
                 id: self.id,
+                instance_id: self.pid,
                 root_id: self.root_id.clone(),
                 key: self.key.clone(),
                 ready: !windows.main.is_null(),
