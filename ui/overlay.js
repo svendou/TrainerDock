@@ -282,23 +282,16 @@ async function quickLaunchFromOverlay(id, file) {
 function visibleControlsFor(trainerId, items) {
   const pinnedSet = pinnedControls.get(trainerId) || new Set();
   const q = normalized(searchQuery);
-  return [...items]
-    .sort((a, b) => {
-      const pa = pinnedSet.has(JSON.stringify([a.key, a.label]));
-      const pb = pinnedSet.has(JSON.stringify([b.key, b.label]));
-      if (pa !== pb) return Number(pb) - Number(pa);
-      return Number(b.checked === true) - Number(a.checked === true);
-    })
-    .filter((it) => {
-      const field = JSON.stringify([it.key, it.label]);
-      if (filterMode === "active" && it.checked !== true) return false;
-      if (filterMode === "pinned" && !pinnedSet.has(field)) return false;
-      if (!["all", "active", "pinned"].includes(filterMode) &&
-          controlCategory(it.label, translatedOptions.get(it.label) || it.label) !== filterMode) return false;
-      if (!q) return true;
-      const zh = translatedOptions.get(it.label) || "";
-      return normalized((it.key || "") + " " + it.label + " " + zh).includes(q);
-    });
+  return items.filter((it) => {
+    const field = JSON.stringify([it.key, it.label]);
+    if (filterMode === "active" && it.checked !== true) return false;
+    if (filterMode === "pinned" && !pinnedSet.has(field)) return false;
+    if (!["all", "active", "pinned"].includes(filterMode) &&
+        controlCategory(it.label, translatedOptions.get(it.label) || it.label) !== filterMode) return false;
+    if (!q) return true;
+    const zh = translatedOptions.get(it.label) || "";
+    return normalized((it.key || "") + " " + it.label + " " + zh).includes(q);
+  });
 }
 
 function renderControlRow(trainerId, item, idx, connected) {
@@ -565,12 +558,8 @@ function render(force = false) {
     const exeName = prefs?.gameExecutables?.[trainerId];
     children.push(h("div", "ov-banner",
       h("span", null, connText + "（连接后开关自动解锁）"),
-      exeName && session.gameConnection === "waitingForGame"
-        ? h("button", {
-          type: "button",
-          class: "ov-act-btn",
-          onclick: () => void invoke("launch_game", { id: trainerId })
-        }, "启动游戏")
+      (exeName || gameLaunchAttempts.has(trainerId)) && session.gameConnection === "waitingForGame"
+        ? gameLaunchActions(trainerId, true)
         : null));
   }
 
@@ -613,6 +602,7 @@ async function readPanel(revision) {
   const same = next && activeSession && next.id === activeSession.id &&
     next.key === activeSession.key && next.rootId === activeSession.rootId;
   if (!same && (activeSession || next)) {
+    if (activeSession) clearGameLaunch(activeSession.id);
     drafts.clear();
     kbIndex = -1;
     panelInfo = null;
@@ -622,6 +612,7 @@ async function readPanel(revision) {
     $("ov-body").scrollTop = 0;
   }
   activeSession = next;
+  if (next && next.gameConnection !== "waitingForGame") clearGameLaunch(next.id);
   if (next) {
     const [info, controls] = await Promise.all([
       panelInfo || invoke("trainer_panel", { id: next.id }).catch(() => null),
@@ -707,7 +698,7 @@ function scheduleCollapse() {
   if (pinnedOpen || !canReadPanel()) return;
   leaveTimer = setTimeout(() => {
     if (pinnedOpen || !canReadPanel() || $("ov-root").matches(":hover") ||
-        pendingFields.size || presetBusy ||
+        pendingFields.size || presetBusy || gameLaunchAttempts.get(activeSession?.id)?.busy ||
         (document.hasFocus() && document.activeElement?.tagName === "INPUT")) return;
     void changeShape(true, document.hasFocus());
   }, 420);

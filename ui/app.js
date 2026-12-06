@@ -48,6 +48,10 @@ const matchCache = new Map();
 const pinnedControls = new Map();
 const trainerPresets = new Map();
 let activePanelSession = null;
+const trainerStops = new Map();
+const startingTogether = new Set();
+let runningRead = 0;
+let activeRead = 0;
 let hideInstalledRecommend = false;
 let prefs = null;
 let selection = null;
@@ -383,7 +387,7 @@ function openMenu(event, items) {
       menu.append(document.createElement("hr"));
       continue;
     }
-    const node = h("button", { class: item.danger ? "danger" : "", role: "menuitem", type: "button" }, h("span", null, item.label));
+    const node = h("button", { class: item.danger ? "danger" : "", role: "menuitem", type: "button", disabled: item.disabled }, h("span", null, item.label));
     node.addEventListener("click", () => {
       closeMenu(true);
       Promise.resolve().then(item.action).catch((error) => notify(String(error), "error"));
@@ -729,6 +733,7 @@ function trainerRunning(id) {
 }
 
 function statusOf(id) {
+  if (trainerStops.get(id)?.pending) return ["正在停止", "tag-amber"];
   if (trainerRunning(id)) return ["运行中", "tag-green"];
   const files = localFiles(id);
   const task = transfers.get(id);
@@ -756,7 +761,8 @@ function openTrainerMenu(event, trainer) {
   if (files.length) {
     const file = preferredFile(trainer.id);
     const latest = updates.get(trainer.id);
-    if (isRunning(file)) items.push({ label: "停止修改器", action: () => stopFile(trainer, file) });
+    if (trainerStops.get(trainer.id)?.pending) items.push({ label: "正在停止…", disabled: true });
+    else if (isRunning(file)) items.push({ label: trainerStops.get(trainer.id)?.error ? "重试停止" : "停止修改器", action: () => stopFile(trainer, file) });
     else if (/\.exe$/i.test(file.name)) {
       if (prefs?.gameExecutables?.[trainer.id]) {
         items.push({ label: "启动游戏与修改器", action: () => launchTogether(trainer, file) });
@@ -779,7 +785,7 @@ function openTrainerMenu(event, trainer) {
 function quickAction(trainer) {
   const files = localFiles(trainer.id);
   const file = preferredFile(trainer.id);
-  if (file && isRunning(file)) return launchButton(trainer, file);
+  if (file && (trainerStops.get(trainer.id)?.pending || isRunning(file))) return launchButton(trainer, file);
   const task = transfers.get(trainer.id);
   if (task && (task.status === "active" || task.status === "queued")) {
     const done = task.total ? Math.min(100, Math.round((task.bytes / task.total) * 100)) + "%" : task.status === "queued" ? "排队" : "…";
@@ -1061,10 +1067,15 @@ async function refreshLibrary() {
 }
 
 async function refreshActiveSession() {
+  const request = ++activeRead;
   try {
-    activePanelSession = await invoke("active_panel_session");
+    const active = await invoke("active_panel_session");
+    if (request !== activeRead) return;
+    if (activePanelSession && activePanelSession.id !== active?.id) clearGameLaunch(activePanelSession.id);
+    if (active && active.gameConnection !== "waitingForGame") clearGameLaunch(active.id);
+    activePanelSession = active;
   } catch {
-    activePanelSession = null;
+    return;
   }
   renderActiveSessionBar();
 }
@@ -1110,8 +1121,8 @@ function renderActiveSessionBar() {
   const connClass = active.gameConnection === "connected" ? "tag-green" : "tag-amber";
   const exeName = prefs?.gameExecutables?.[active.id];
   const actions = h("div", "row-actions");
-  if (active.gameConnection === "waitingForGame" && exeName) {
-    actions.append(button("启动游戏", () => invoke("launch_game", { id: active.id }), "primary", "game"));
+  if (active.gameConnection === "waitingForGame" && (exeName || gameLaunchAttempts.has(active.id)) && !trainerStops.get(active.id)?.pending) {
+    actions.append(gameLaunchActions(active.id));
   }
   actions.append(
     button("悬浮小窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
@@ -1120,10 +1131,7 @@ function renderActiveSessionBar() {
       await invoke("set_trainer_panel_background", { id: active.id, background: !active.background });
       await refreshActiveSession();
     }, "ghost"),
-    button("停止", async () => {
-      await invoke("stop_trainer", { id: active.id, key: active.key, rootId: active.rootId });
-      await pollRunning();
-    }, "danger", "stop"));
+    stopButton(trainer, active));
   bar.replaceChildren(
     h("div", "active-session-info",
       h("span", "active-session-dot"),
@@ -1133,17 +1141,27 @@ function renderActiveSessionBar() {
   bar.hidden = false;
 }
 
-async function pollRunning() {
-  if (document.hidden) return;
-  void refreshActiveSession();
+async function pollRunning(force = false) {
+  if (document.hidden && !force) return;
+  const request = ++runningRead;
+  await refreshActiveSession();
+  if (request !== runningRead) return;
   if (!Object.keys(filesByGame).length) return;
   try {
     const next = new Set(await invoke("running_processes"));
+    if (request !== runningRead) return;
     const names = Object.values(filesByGame).flat().map((file) => file.name.toLowerCase());
     const now = new Set(names.filter((name) => next.has(name)));
     const changed = now.size !== running.size || [...now].some((name) => !running.has(name));
     running = now;
-    if (changed) {
+    let clearedStop = false;
+    for (const [id, stop] of trainerStops) {
+      if (!stop.pending && stop.name && !now.has(stop.name) && activePanelSession?.id !== id) {
+        trainerStops.delete(id);
+        clearedStop = true;
+      }
+    }
+    if (changed || clearedStop) {
       render();
       if (selection) renderDetails();
     }
@@ -1158,6 +1176,8 @@ function fileArgs(id, file) {
 }
 
 async function launchFile(trainer, file, panelMode) {
+  if (startingTogether.has(trainer.id) || trainerStops.get(trainer.id)?.pending) return;
+  clearGameLaunch(trainer.id);
   if (panelMode === undefined) {
     const panel = await invoke("trainer_panel", { id: trainer.id });
     if (!panel) throw Error("后台启动仅适用于 Windows。");
@@ -1173,25 +1193,70 @@ async function launchFile(trainer, file, panelMode) {
 }
 
 async function launchTogether(trainer, file) {
-  const panel = await invoke("trainer_panel", { id: trainer.id });
-  if (!panel) throw Error("后台启动仅适用于 Windows。");
-  void openDetails(trainer, null, "panel", file, panel);
-  if (needsAdmin(panel, file) && !panel.hostElevated) return;
-  if (!panel.session) {
-    const result = await invoke("launch_trainer", { ...fileArgs(trainer.id, file), panelMode: true });
-    markRecentPlayed(trainer.id);
-    notify("已挂起 " + labelFor(trainer) + (result.elevated ? "（管理员）" : "") + "，正在启动游戏…", "success");
+  const id = trainer.id;
+  if (startingTogether.has(id) || trainerStops.get(id)?.pending || gameLaunchAttempts.get(id)?.busy) return;
+  startingTogether.add(id);
+  try {
+    const panel = await invoke("trainer_panel", { id });
+    if (!panel) throw Error("后台启动仅适用于 Windows。");
+    if (selection?.trainer.id === id) setDrawerTab("panel");
+    else void openDetails(trainer, null, "panel", file, panel);
+    if (needsAdmin(panel, file) && !panel.hostElevated) return;
+    if (!panel.session) {
+      clearGameLaunch(id);
+      await invoke("launch_trainer", { ...fileArgs(id, file), panelMode: true });
+      markRecentPlayed(id);
+    }
+    if (!panel.session || panel.session.gameConnection === "waitingForGame") await launchGame(id);
+    if (selection?.trainer.id === id) await refreshTrainerPanel(selection);
+    setTimeout(pollRunning, 1500);
+  } finally {
+    startingTogether.delete(id);
   }
-  await invoke("launch_game", { id: trainer.id });
-  if (selection?.trainer.id === trainer.id) await refreshTrainerPanel(selection);
-  setTimeout(pollRunning, 1500);
+}
+
+function stopButton(trainer, file, disabled = false) {
+  const stop = trainerStops.get(trainer.id);
+  const retry = stop?.key === file.key && stop.rootId === file.rootId && stop.error;
+  const label = stop?.pending ? "正在停止…" : retry ? "重试停止" : "停止";
+  const node = button(label, () => stopFile(trainer, file), "danger", "stop");
+  node.disabled = disabled || Boolean(stop?.pending);
+  if (retry) node.title = stop.error;
+  return node;
+}
+
+function renderTrainerActions(id) {
+  render();
+  if (selection?.trainer.id === id) renderDetails();
+  renderActiveSessionBar();
 }
 
 async function stopFile(trainer, file) {
-  await invoke("stop_trainer", fileArgs(trainer.id, file));
-  notify("已停止 " + labelFor(trainer), "info");
-  await pollRunning();
-  if (selection?.trainer.id === trainer.id) renderDetails();
+  const id = trainer.id;
+  if (trainerStops.get(id)?.pending) return;
+  const local = localFiles(id).find((item) => item.key === file.key && item.rootId === file.rootId);
+  const stop = { key: file.key, rootId: file.rootId, name: local?.name.toLowerCase(), pending: true };
+  trainerStops.set(id, stop);
+  renderTrainerActions(id);
+  try {
+    await invoke("stop_trainer", fileArgs(id, file));
+    clearGameLaunch(id);
+    notify("已停止 " + labelFor(trainer), "info");
+  } catch (error) {
+    stop.error = String(error);
+    notify(stop.error, "error");
+  } finally {
+    try {
+      await Promise.all([
+        pollRunning(true),
+        selection?.trainer.id === id ? refreshTrainerPanel(selection) : null
+      ]);
+    } finally {
+      stop.pending = false;
+      if (!stop.error || (stop.name && !running.has(stop.name) && activePanelSession?.id !== id)) trainerStops.delete(id);
+      renderTrainerActions(id);
+    }
+  }
 }
 
 async function extractFile(trainer, file) {
@@ -1216,7 +1281,7 @@ async function removeFile(trainer, file) {
 }
 
 function launchButton(trainer, file) {
-  if (isRunning(file)) return button("停止", () => stopFile(trainer, file), "danger", "stop");
+  if (trainerStops.get(trainer.id)?.pending || isRunning(file)) return stopButton(trainer, file);
   if (!/\.exe$/i.test(file.name)) return button("解压", () => extractFile(trainer, file), "secondary", "box");
   return button("启动", () => launchFile(trainer, file), "primary", "play");
 }
@@ -1372,7 +1437,7 @@ function renderRecentStage() {
     const autoPreset = trainerPresets.get(id)?.auto;
     const thumb = cover(trainer, "recent-thumb");
     const glowSrc = trainer.cover ? resolvedCovers.get(trainer.cover) : null;
-    const primaryBtn = runningNow
+    const primaryBtn = trainerStops.get(id)?.pending && file ? stopButton(trainer, file) : runningNow
       ? button("进入面板", () => openDetails(trainer, null, "panel"), "primary", "game")
       : file && /\.exe$/i.test(file.name) && exeName
         ? button("双启开玩", () => launchTogether(trainer, file), "primary", "play")
@@ -2043,6 +2108,7 @@ async function readTrainerPanel(current) {
   const previous = current.panel?.session;
   const next = panel?.session;
   const sameSession = previous && next && previous.rootId === next.rootId && previous.key === next.key;
+  if ((next && next.gameConnection !== "waitingForGame") || (previous && !next)) clearGameLaunch(current.trainer.id);
   const nativeControls = current.tab === "panel" && next?.ready
     ? await invoke("trainer_panel_controls", { id: current.trainer.id }).catch(() => sameSession ? (current.nativeControls || []) : [])
     : [];
@@ -2114,15 +2180,16 @@ function detailActions(current, file) {
     return control;
   };
   const exeName = prefs?.gameExecutables?.[trainer.id];
+  if (trainerStops.get(trainer.id)?.pending) return [stopButton(trainer, trainerStops.get(trainer.id))];
   if (session) return [
-    session.gameConnection === "waitingForGame" && exeName
-      ? action("启动游戏", () => invoke("launch_game", { id: trainer.id }), "primary", "game")
+    session.gameConnection === "waitingForGame" && (exeName || gameLaunchAttempts.has(trainer.id))
+      ? gameLaunchActions(trainer.id)
       : null,
     action("悬浮小窗", () => invoke("toggle_overlay", { focus: false }), "secondary", "pip"),
     action(session.background ? "显示原窗口" : "转入后台",
       () => invoke("set_trainer_panel_background", { id: trainer.id, background: !session.background }),
       "secondary", null, !session.ready),
-    action("停止", () => stopFile(trainer, session), "danger", "stop")
+    stopButton(trainer, session, current.actionPending)
   ];
   const transfer = transfers.get(trainer.id);
   if (!file || isRunning(file) ||
@@ -2510,7 +2577,6 @@ function trainerPanelTab(current, file) {
   const waitBanner = waitingForGame ? h("div", "panel-assist-banner wait",
     h("span", { role: "status" }, gameConnectionLabel(session) + "（游戏连接后开关自动解锁，可先在下方预设热键）"),
     h("div", "row-actions",
-      exeName ? button("启动游戏 (" + exeName + ")", () => invoke("launch_game", { id: trainer.id }), "primary", "game") : null,
       button(exeName ? "更换游戏程序" : "关联游戏 .exe", async () => {
         prefs = await invoke("choose_game_executable", { id: trainer.id, reset: false });
         renderDetails();
@@ -3388,6 +3454,8 @@ syncChannel?.addEventListener("message", (event) => {
       }
       if (selection) renderDetails();
     } catch {}
+  } else if (msg?.type === "settings-changed") {
+    void loadSettings().then(() => { if (selection) renderDetails(); }).catch(console.error);
   } else if (msg?.type === "panel-changed") {
     void refreshActiveSession();
     if (selection) void refreshTrainerPanel(selection);

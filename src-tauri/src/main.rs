@@ -470,7 +470,8 @@ async fn launch_trainer(
     cached_options: State<'_, CachedOptions>,
 ) -> Result<Launched, String> {
     let operations = app.state::<TrainerOperations>();
-    let _operation = operations.begin()?;
+    // An exited session's watcher may still be updating the tray and shortcuts.
+    let _operation = operations.0.lock().await;
     let file = local_file(&state, id, &key, &root_id).await?;
     if !has_ext(&file, "exe") {
         return Err("此版本是压缩包。请先解压后再启动。".into());
