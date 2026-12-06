@@ -336,7 +336,8 @@ pub(super) fn apply(
                     .map_err(|_| "无法确认开关状态。")?;
             }
             if state != expected {
-                return Err("原修改器尚未确认开关，请查看原窗口。".into());
+                result.pending = true;
+                return Ok(result);
             }
             result.checked = Some(checked);
         } else if value.is_none() {
@@ -386,6 +387,10 @@ pub(super) fn toggle_or_trigger(
             .number
             .and_then(|number| number.CurrentValue().ok())
             .map(|v| v.to_string());
-        Ok(ControlResult { checked, value })
+        Ok(ControlResult {
+            checked,
+            value,
+            pending: false,
+        })
     }
 }

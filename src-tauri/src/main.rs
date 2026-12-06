@@ -757,10 +757,11 @@ async fn apply_trainer_panel_control(
     label: String,
     checked: Option<bool>,
     value: Option<String>,
+    follow_up: Option<bool>,
     window: tauri::WebviewWindow,
 ) -> Result<panel::ControlResult, String> {
     blocking(move || {
-        window.state::<panel::Panel>().apply_control(
+        let result = window.state::<panel::Panel>().apply_control(
             &window,
             window.state::<Store>().inner(),
             id,
@@ -768,7 +769,11 @@ async fn apply_trainer_panel_control(
             &label,
             checked,
             value.as_deref(),
-        )
+        )?;
+        if result.pending && !follow_up.unwrap_or(false) {
+            return Err("原修改器尚未确认开关，请查看原窗口。".into());
+        }
+        Ok(result)
     })
     .await
 }

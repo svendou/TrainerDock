@@ -15,6 +15,7 @@ const trainerPresets = new Map();
 const recentPlayed = new Map();
 const drafts = new Map();
 const pendingFields = new Set();
+const switchConfirmations = new Map();
 
 let prefs = null;
 let filesByGame = {};
@@ -133,22 +134,24 @@ function formatOverlayShortcut(raw) {
 }
 
 function defaultHintText() {
+  if (switchConfirmations.size) return "正在确认开关状态…";
   return "按 " + formatOverlayShortcut(prefs?.options?.overlayShortcut) + " 呼出或收起回游戏";
 }
 
-function flashHint(text, isError = false) {
+function flashHint(text, tone = "ok") {
   const el = $("ov-foot-hint");
   if (!el) return;
   clearTimeout(toastTimer);
   el.textContent = text;
   el.title = text;
-  el.classList.toggle("toast-ok", !isError);
-  el.classList.toggle("toast-err", isError);
+  el.classList.toggle("toast-ok", tone === "ok");
+  el.classList.toggle("toast-err", tone === "err");
   toastTimer = setTimeout(() => {
+    toastTimer = null;
     el.classList.remove("toast-ok", "toast-err");
     el.textContent = defaultHintText();
     el.removeAttribute("title");
-  }, isError ? 4200 : 2200);
+  }, tone === "err" ? 4200 : 2200);
 }
 
 function gameTitleFor(id, fallbackName = "") {
@@ -208,10 +211,35 @@ async function ensureTranslations(trainerId, items) {
   } catch {}
 }
 
+// A slow trainer can report its new switch state on a later panel poll.
+function waitForSwitch(field, checked) {
+  return new Promise((resolve) => {
+    const finish = (confirmed) => {
+      clearTimeout(timer);
+      switchConfirmations.delete(field);
+      resolve(confirmed);
+    };
+    const timer = setTimeout(() => finish(false), 8000);
+    switchConfirmations.set(field, { checked, finish });
+    void refreshState();
+  });
+}
+
+function cancelSwitchConfirmations() {
+  for (const item of switchConfirmations.values()) item.finish(false);
+}
+
 async function applyControl(trainerId, item, changes) {
   const field = JSON.stringify([item.key, item.label]);
-  if (pendingFields.has(field)) return;
+  if (pendingFields.has(field) || activeSession?.id !== trainerId) return;
+  const instance = activeSession.instanceId;
+  const sameSession = () => activeSession?.id === trainerId && activeSession.instanceId === instance;
   pendingFields.add(field);
+  if (typeof changes.checked === "boolean") {
+    flashHint("正在确认开关状态…", "neutral");
+    lastRenderSig = "";
+    render();
+  }
   clearTimeout(leaveTimer);
   try {
     if (item.enabled !== undefined) {
@@ -219,9 +247,20 @@ async function applyControl(trainerId, item, changes) {
         id: trainerId,
         key: item.key,
         label: item.label,
+        followUp: typeof changes.checked === "boolean",
         ...changes
       });
-      if (changes.value !== undefined) drafts.delete(field);
+      if (!sameSession()) return;
+      if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
+      if (res?.pending) {
+        const confirmed = await waitForSwitch(field, changes.checked);
+        if (!sameSession()) return;
+        if (!confirmed) {
+          flashHint("开关状态仍未确认，可查看原窗口。", "neutral");
+          return;
+        }
+        res.checked = changes.checked;
+      }
       if (typeof res?.checked === "boolean") {
         const target = nativeControls.find((c) => c.key === item.key && c.label === item.label);
         if (target) target.checked = res.checked;
@@ -235,7 +274,7 @@ async function applyControl(trainerId, item, changes) {
     }
     syncChannel?.postMessage({ type: "panel-changed", id: trainerId });
   } catch (err) {
-    flashHint(String(err), true);
+    if (sameSession()) flashHint(String(err), "err");
   } finally {
     pendingFields.delete(field);
     scheduleCollapse();
@@ -265,7 +304,7 @@ async function applyPreset(trainerId, preset) {
     syncChannel?.postMessage({ type: "panel-changed", id: trainerId });
     await refreshState();
   } else {
-    flashHint("未能应用预设，请确认游戏已连接", true);
+    flashHint("未能应用预设，请确认游戏已连接", "err");
   }
 }
 
@@ -278,7 +317,7 @@ async function quickLaunchFromOverlay(id, file) {
     await refreshState();
     flashHint("已启动修改器，连接游戏后即可直接开关");
   } catch (err) {
-    flashHint(String(err), true);
+    flashHint(String(err), "err");
   }
 }
 
@@ -459,7 +498,7 @@ function renderIdleBody() {
 
 function render(force = false) {
   if (!canReadPanel()) return;
-  if (!$("ov-foot-hint").classList.contains("toast-ok") && !$("ov-foot-hint").classList.contains("toast-err")) {
+  if (toastTimer === null) {
     $("ov-foot-hint").textContent = defaultHintText();
   }
 
@@ -617,6 +656,7 @@ async function readPanel(revision) {
   const changedSession = !same && Boolean(activeSession || next);
   activeSession = next;
   if (changedSession) {
+    cancelSwitchConfirmations();
     lastRenderSig = "";
     render(true);
   }
@@ -632,6 +672,10 @@ async function readPanel(revision) {
     if (revision !== stateRevision || !canReadPanel()) return;
     panelInfo = info;
     nativeControls = controls;
+    for (const item of controls) {
+      const pending = switchConfirmations.get(JSON.stringify([item.key, item.label]));
+      if (pending && item.checked === pending.checked) pending.finish(true);
+    }
   } else if (!libraryReadAt || Date.now() - libraryReadAt > 30000) {
     const files = await invoke("local_library");
     if (revision !== stateRevision || !canReadPanel()) return;
@@ -655,7 +699,7 @@ function refreshState() {
       try {
         await readPanel(stateRevision);
       } catch (error) {
-        if (canReadPanel()) flashHint(String(error), true);
+        if (canReadPanel()) flashHint(String(error), "err");
       }
     } while (refreshAgain && canReadPanel());
   })().finally(() => {
@@ -697,7 +741,7 @@ async function changeShape(compact, restoreFocus = false) {
   try {
     await invoke("set_overlay_collapsed", { collapsed: compact, restoreFocus });
   } catch (error) {
-    flashHint(String(error), true);
+    flashHint(String(error), "err");
   } finally {
     changingShape = false;
   }
@@ -824,6 +868,7 @@ syncChannel?.addEventListener("message", ({ data }) => {
     stateRevision++;
     if (activeSession) clearGameLaunch(activeSession.id);
     activeSession = panelInfo = null;
+    cancelSwitchConfirmations();
     nativeControls = [];
     drafts.clear();
     filterMode = "all";

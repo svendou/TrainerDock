@@ -365,6 +365,7 @@ pub struct Control {
 
 #[derive(Default, Serialize)]
 pub struct ControlResult {
+    pub pending: bool,
     checked: Option<bool>,
     value: Option<String>,
 }
