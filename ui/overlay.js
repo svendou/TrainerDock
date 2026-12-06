@@ -35,6 +35,7 @@ let overlayVisible = false;
 let stateRevision = 0;
 let sharedStorageDirty = true;
 let pinnedOpen = false;
+const filterKey = "trainerdock.overlayFilter.";
 let filterMode = "all";
 let searchQuery = "";
 let kbIndex = -1;
@@ -329,6 +330,7 @@ function renderControlRow(trainerId, item, idx, connected) {
   }, pinned ? "★" : "☆");
 
   let primaryTrigger = null;
+  const copy = panelActions.copyButton(trainerId, activeSession.instanceId, field);
   const rightNodes = [];
   if (keyText) {
     rightNodes.push(h("button", {
@@ -411,7 +413,7 @@ function renderControlRow(trainerId, item, idx, connected) {
     }, "应用") : null;
     if (applyBtn) panelActions.bind(applyBtn, trainerId, activeSession.instanceId, field);
     if (!primaryTrigger) primaryTrigger = applyBtn;
-    numBar = h("div", "ov-num-bar", step("−", -1), input, step("+", 1), applyBtn);
+    numBar = h("div", "ov-num-bar", step("−", -1), input, step("+", 1), applyBtn ? copy : null, applyBtn);
   }
 
   const row = h("div", {
@@ -420,7 +422,7 @@ function renderControlRow(trainerId, item, idx, connected) {
   },
     h("div", "ov-row-main",
       h("div", "ov-row-left", starBtn, h("span", { class: "ov-name", title: zhName !== item.label ? item.label : null }, zhName)),
-      h("div", "ov-row-right", ...rightNodes)),
+      h("div", "ov-row-right", ...rightNodes, !isNative || isSwitch || item.value === null ? copy : null)),
     numBar);
   row._trigger = primaryTrigger;
   return row;
@@ -539,12 +541,7 @@ function render(force = false) {
         type: "button",
         class: "ov-pill" + (filterMode === key ? " active" : ""),
         "aria-pressed": String(filterMode === key),
-        onclick: () => {
-          filterMode = key;
-          kbIndex = -1;
-          lastRenderSig = "";
-          render(true);
-        }
+        onclick: () => selectFilter(key)
       }, count ? label + " " + count : label)
     ));
   }
@@ -593,11 +590,7 @@ function render(force = false) {
       filterMode !== "all" ? h("button", {
         type: "button",
         class: "ov-act-btn",
-        onclick: () => {
-          filterMode = "all";
-          lastRenderSig = "";
-          render(true);
-        }
+        onclick: () => selectFilter("all")
       }, "查看全部 " + shortcuts.length + " 项") : null));
   } else {
     children.push(...visible.map((item, idx) => renderControlRow(trainerId, item, idx, connected)));
@@ -606,6 +599,25 @@ function render(force = false) {
   const scroll = body.scrollTop;
   $("ov-list").replaceChildren(...children);
   body.scrollTop = scroll;
+}
+
+function savedFilter(id) {
+  if (!id) return "all";
+  try {
+    const filter = localStorage.getItem(filterKey + id);
+    return panelFilters(0, 0, 0).some(([key]) => key === filter) ? filter : "all";
+  } catch {
+    return "all";
+  }
+}
+
+function selectFilter(filter) {
+  filterMode = filter;
+  if (activeSession) {
+    try { localStorage.setItem(filterKey + activeSession.id, filter); } catch {}
+  }
+  kbIndex = -1;
+  render(true);
 }
 
 function canReadPanel() {
@@ -628,7 +640,7 @@ async function readPanel(revision) {
     panelInfo = null;
     controlsUnavailable = false;
     nativeControls = [];
-    filterMode = "all";
+    filterMode = savedFilter(next?.id);
     searchQuery = $("ov-search").value = "";
     $("ov-body").scrollTop = 0;
   }

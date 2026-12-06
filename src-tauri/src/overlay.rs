@@ -19,11 +19,17 @@ mod imp {
     use std::sync::Mutex;
 
     use tauri::{AppHandle, Emitter, Manager};
+
+    use crate::settings::{OverlayPosition, Store};
     use windows_sys::Win32::{
-        Foundation::HWND,
-        UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
-            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE,
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+                SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, WM_DISPLAYCHANGE,
+                WM_EXITSIZEMOVE, WM_NCDESTROY,
+            },
         },
     };
 
@@ -39,6 +45,7 @@ mod imp {
         collapsed: bool,
         auto_presented: bool,
         positioned: bool,
+        game_id: Option<u64>,
         content_height: Option<u32>,
         // Position of the orb within the expanded panel in logical pixels.
         orb_offset: (f64, f64),
@@ -46,6 +53,135 @@ mod imp {
 
     #[derive(Default)]
     pub struct OverlayState(Mutex<Inner>);
+
+    fn position_fraction(position: i32, origin: i32, travel: i32) -> f64 {
+        (f64::from(position - origin) / f64::from(travel.max(1))).clamp(0.0, 1.0)
+    }
+
+    fn position_coordinate(fraction: f64, origin: i32, travel: i32) -> i32 {
+        origin + (fraction.clamp(0.0, 1.0) * f64::from(travel)).round() as i32
+    }
+
+    fn save_position(app: &AppHandle) -> Result<(), String> {
+        let (game, offset) = {
+            let state = app.state::<OverlayState>();
+            let inner = state.0.lock().map_err(|_| "悬浮窗状态暂时不可用。")?;
+            (
+                inner.game_id,
+                if inner.collapsed {
+                    (0.0, 0.0)
+                } else {
+                    inner.orb_offset
+                },
+            )
+        };
+        let Some(id) = game else { return Ok(()) };
+        let window = app
+            .get_webview_window(OVERLAY_LABEL)
+            .ok_or("悬浮窗未初始化。")?;
+        let position = window.outer_position().map_err(|e| e.to_string())?;
+        let scale = window.scale_factor().map_err(|e| e.to_string())?;
+        let x = position.x + (offset.0 * scale).round() as i32;
+        let y = position.y + (offset.1 * scale).round() as i32;
+        let monitor = window
+            .monitor_from_point(f64::from(x), f64::from(y))
+            .ok()
+            .flatten()
+            .or_else(|| window.current_monitor().ok().flatten())
+            .ok_or("无法获取显示器工作区。")?;
+        let work = monitor.work_area();
+        let orb = (ORB_SIZE * monitor.scale_factor()).round() as i32;
+        app.state::<Store>().save_overlay_position(
+            id,
+            OverlayPosition {
+                monitor: monitor.name().cloned(),
+                x: position_fraction(x, work.position.x, work.size.width as i32 - orb),
+                y: position_fraction(y, work.position.y, work.size.height as i32 - orb),
+            },
+        )
+    }
+
+    unsafe extern "system" fn window_messages(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        id: usize,
+        data: usize,
+    ) -> LRESULT {
+        let app = data as *mut AppHandle;
+        if msg == WM_NCDESTROY {
+            unsafe {
+                RemoveWindowSubclass(hwnd, Some(window_messages), id);
+                drop(Box::from_raw(app));
+            }
+        } else if matches!(msg, WM_EXITSIZEMOVE | WM_DISPLAYCHANGE) {
+            let handle = unsafe { (*app).clone() };
+            let thread_handle = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if msg == WM_EXITSIZEMOVE {
+                    if let Err(error) = save_position(&thread_handle) {
+                        eprintln!("{error}");
+                    }
+                } else {
+                    restore_position(&thread_handle);
+                }
+            });
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+    }
+
+    pub fn watch_position(app: &AppHandle) -> Result<(), String> {
+        let window = app
+            .get_webview_window(OVERLAY_LABEL)
+            .ok_or("悬浮窗未初始化。")?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+        let handle = Box::into_raw(Box::new(app.clone()));
+        if unsafe { SetWindowSubclass(hwnd, Some(window_messages), 1, handle as usize) } == 0 {
+            unsafe {
+                drop(Box::from_raw(handle));
+            }
+            return Err("无法监听悬浮窗移动。".into());
+        }
+        Ok(())
+    }
+
+    fn restore_position(app: &AppHandle) {
+        let current = status(app);
+        if let Ok(mut inner) = app.state::<OverlayState>().0.lock() {
+            inner.positioned = false;
+        }
+        if current.visible {
+            let _ = present(app, current.collapsed, false, false);
+        }
+    }
+
+    pub fn track_game(app: &AppHandle, id: u64) {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Ok(mut inner) = handle.state::<OverlayState>().0.lock() {
+                if inner.game_id == Some(id) {
+                    return;
+                }
+                inner.game_id = Some(id);
+            }
+            restore_position(&handle);
+            let _ = handle.emit("panel:updated", id);
+        });
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn positions_follow_monitor_work_area_even_with_negative_origins() {
+        let west = position_fraction(-1800, -1920, 1860);
+        assert_eq!(position_coordinate(west, -1920, 1860), -1800);
+        // A removed display uses the same relative anchor on the remaining screen.
+        assert_eq!(position_coordinate(west, 0, 1240), 80);
+        assert_eq!(
+            position_coordinate(position_fraction(2000, 0, 1240), 0, 1240),
+            1240
+        );
+    }
 
     fn external_foreground_hwnd() -> Option<isize> {
         let fg = unsafe { GetForegroundWindow() };
@@ -98,22 +234,34 @@ mod imp {
         focus: bool,
         auto_presented: bool,
     ) -> Result<OverlayStatus, String> {
-        if !app
-            .state::<crate::settings::Store>()
-            .settings()?
-            .options
-            .overlay_enabled
-        {
+        if !app.state::<Store>().settings()?.options.overlay_enabled {
             return Err("悬浮小窗已关闭，可在设置中开启。".into());
         }
         let ext_fg = external_foreground_hwnd();
         let window = app
             .get_webview_window(OVERLAY_LABEL)
             .ok_or("悬浮控制舱尚未初始化。")?;
-        let monitor = window
-            .current_monitor()
-            .ok()
-            .flatten()
+        let saved = {
+            let state = app.state::<OverlayState>();
+            let inner = state.0.lock().map_err(|_| "悬浮窗状态暂时不可用。")?;
+            if inner.positioned {
+                None
+            } else {
+                inner.game_id
+            }
+        }
+        .and_then(|id| app.state::<Store>().overlay_position(id));
+        let monitor = saved
+            .as_ref()
+            .and_then(|position| {
+                let name = position.monitor.as_ref()?;
+                window
+                    .available_monitors()
+                    .ok()?
+                    .into_iter()
+                    .find(|m| m.name() == Some(name))
+            })
+            .or_else(|| window.current_monitor().ok().flatten())
             .or_else(|| window.primary_monitor().ok().flatten())
             .ok_or("无法获取显示器工作区。")?;
         let work = monitor.work_area();
@@ -143,8 +291,26 @@ mod imp {
             if !visible {
                 inner.auto_presented = auto_presented;
             }
+            let orb_width = px(ORB_SIZE).min(work.size.width as i32);
+            let orb_height = px(ORB_SIZE).min(work.size.height as i32);
             let (orb_x, orb_y) = if !inner.positioned {
-                (right - px(ORB_SIZE + 20.0), origin.y + px(72.0))
+                saved.as_ref().map_or(
+                    (right - px(ORB_SIZE + 20.0), origin.y + px(72.0)),
+                    |position| {
+                        (
+                            position_coordinate(
+                                position.x,
+                                origin.x,
+                                work.size.width as i32 - orb_width,
+                            ),
+                            position_coordinate(
+                                position.y,
+                                origin.y,
+                                work.size.height as i32 - orb_height,
+                            ),
+                        )
+                    },
+                )
             } else if inner.collapsed {
                 (pos.x, pos.y)
             } else {
@@ -153,6 +319,8 @@ mod imp {
                     pos.y + px(inner.orb_offset.1),
                 )
             };
+            let orb_x = orb_x.clamp(origin.x, right - orb_width);
+            let orb_y = orb_y.clamp(origin.y, bottom - orb_height);
             let (left, top) = if collapsed {
                 (orb_x, orb_y)
             } else if inner.positioned && !inner.collapsed {
@@ -284,7 +452,10 @@ mod imp {
                 .state::<OverlayState>()
                 .0
                 .lock()
-                .map(|g| g.auto_presented && g.collapsed)
+                .map(|mut g| {
+                    g.game_id = None;
+                    g.auto_presented && g.collapsed
+                })
                 .unwrap_or(false);
             if should_dismiss {
                 dismiss(&handle, false);
@@ -320,7 +491,9 @@ mod imp {
 
 pub use imp::OverlayState;
 #[cfg(windows)]
-pub use imp::{auto_present_on_connect, dismiss, notify_session_ended, toggle};
+pub use imp::{
+    auto_present_on_connect, dismiss, notify_session_ended, toggle, track_game, watch_position,
+};
 
 #[tauri::command]
 pub fn overlay_status(app: AppHandle) -> OverlayStatus {

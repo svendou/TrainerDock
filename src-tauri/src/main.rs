@@ -535,6 +535,8 @@ async fn launch_trainer(
             )
         })
         .await?;
+        #[cfg(windows)]
+        overlay::track_game(&app, id);
         app.state::<hotkeys::GlobalHotkeys>().refresh(&app);
         #[cfg(windows)]
         tray::refresh(&app, Some((trainer_name, true)));
@@ -958,6 +960,10 @@ fn main() {
                 eprintln!("{error}");
             }
             app.manage(state);
+            #[cfg(windows)]
+            if let Err(error) = overlay::watch_position(app.handle()) {
+                eprintln!("{error}");
+            }
             app.state::<hotkeys::GlobalHotkeys>().refresh(app.handle());
             #[cfg(windows)]
             if let Err(error) = tray::setup(app) {

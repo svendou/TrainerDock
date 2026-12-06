@@ -76,6 +76,13 @@ impl Options {
     }
 }
 
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+pub struct OverlayPosition {
+    pub monitor: Option<String>,
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -87,6 +94,8 @@ pub struct Settings {
     game_executables: BTreeMap<u64, PathBuf>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub hotkey_bindings: BTreeMap<u64, Vec<HotkeyBinding>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    overlay_positions: BTreeMap<u64, OverlayPosition>,
     pub options: Options,
 }
 
@@ -325,6 +334,26 @@ impl Store {
                 settings.game_executables.insert(id, path);
             });
         }
+    }
+
+    #[cfg(windows)]
+    pub fn overlay_position(&self, id: u64) -> Option<OverlayPosition> {
+        self.access()
+            .ok()?
+            .settings
+            .overlay_positions
+            .get(&id)
+            .cloned()
+    }
+
+    #[cfg(windows)]
+    pub fn save_overlay_position(&self, id: u64, position: OverlayPosition) -> Result<(), String> {
+        if self.overlay_position(id).as_ref() == Some(&position) {
+            return Ok(());
+        }
+        self.modify(|settings| {
+            settings.overlay_positions.insert(id, position);
+        })
     }
 
     pub fn set_options(&self, options: Options) -> Result<(), String> {
@@ -576,6 +605,33 @@ mod tests {
         }
         assert!(valid_version_key(&"0abcdef1".repeat(8)));
         assert!(!valid_version_key("../download"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reloads_overlay_position_for_each_game() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let legacy = temp.path().join("legacy");
+        let install = temp.path().join("install");
+        let store = Store::load(data.clone(), &legacy, &install).unwrap();
+        let left = OverlayPosition {
+            monitor: Some("left".into()),
+            x: 0.1,
+            y: 0.4,
+        };
+        let right = OverlayPosition {
+            monitor: Some("right".into()),
+            x: 0.9,
+            y: 0.7,
+        };
+        assert!(store.overlay_position(1).is_none());
+        store.save_overlay_position(1, left.clone()).unwrap();
+        store.save_overlay_position(2, right.clone()).unwrap();
+        drop(store);
+        let restored = Store::load(data, &legacy, &install).unwrap();
+        assert!(restored.overlay_position(1) == Some(left));
+        assert!(restored.overlay_position(2) == Some(right));
     }
 
     #[test]

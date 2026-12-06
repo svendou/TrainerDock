@@ -10,6 +10,7 @@ function describeAction(report) {
   const { trace, checked, pending, error } = report;
   if (error && trace?.dispatch === "notSent") return "重试";
   if (typeof checked === "boolean") return checked ? "已开启" : "已关闭";
+  if (pending) return "未确认";
   if (trace?.dispatch === "sent") return "已发送";
   if (!error && !pending && report.value != null) return "已写入";
   return "未确认";
@@ -31,7 +32,9 @@ function recordPanelAction(context, changes, report) {
       typeof changes.checked === "boolean" ? "未确认" : "不涉及")
   ];
   if (report.error) lines.push("详情：" + report.error);
-  try { localStorage.setItem(lastActionKey, lines.join("\n")); } catch {}
+  const text = lines.join("\n");
+  try { localStorage.setItem(lastActionKey, text); } catch {}
+  return text;
 }
 
 // Both panels share the same button feedback and lock per running trainer and control.
@@ -57,14 +60,62 @@ function createPanelFeedback(channel, onResult) {
     for (const node of document.querySelectorAll("[data-switch-operation]")) {
       if (node.dataset.switchOperation === token) paint(node, token);
     }
+    for (const copy of document.querySelectorAll("[data-panel-copy]")) {
+      if (copy.dataset.panelCopy === token) paintCopy(copy, token);
+    }
+  }
+
+  function paintCopy(button, token) {
+    button.hidden = !entries.get(token)?.diagnostic;
+    button.textContent = "复制";
+    button.title = "复制本次操作";
+  }
+
+  function copyButton(id, instanceId, field) {
+    const token = keyFor(id, instanceId, field);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "panel-action-copy";
+    button.dataset.panelCopy = token;
+    button.setAttribute("aria-label", "复制本次操作");
+    button.setAttribute("aria-live", "polite");
+    button.onclick = async () => {
+      const entry = entries.get(token);
+      if (!entry?.diagnostic) return;
+      try {
+        await navigator.clipboard.writeText(entry.diagnostic);
+        if (entries.get(token) === entry) button.textContent = "已复制";
+      } catch {
+        if (entries.get(token) === entry) button.textContent = "复制失败";
+      }
+    };
+    paintCopy(button, token);
+    return button;
   }
 
   function receive(message) {
     const { token, busy } = message;
     clearTimeout(entries.get(token)?.timer);
-    const lifetime = busy || message.text === "重试" ? 30000 : 2400;
-    const timer = setTimeout(() => { entries.delete(token); repaint(token); }, lifetime);
-    entries.set(token, { ...message, timer });
+    // Clear transient feedback while keeping this operation's details on the row.
+    const entry = { ...message };
+    entry.timer = setTimeout(() => {
+      if (entry.diagnostic) {
+        entry.text = entry.error = entry.retry = null;
+      } else {
+        entries.delete(token);
+      }
+      repaint(token);
+    }, busy || message.retry ? 30000 : 2400);
+    entries.set(token, entry);
+    if (entries.size > 150) {
+      for (const [key, entry] of entries) {
+        if (entry.busy || key === token) continue;
+        clearTimeout(entry.timer);
+        entries.delete(key);
+        repaint(key);
+        break;
+      }
+    }
     repaint(token);
     if (!busy && typeof message.checked === "boolean") onResult(message);
   }
@@ -90,8 +141,10 @@ function createPanelFeedback(channel, onResult) {
         // IPC can fail after dispatch. Its rejection does not prove a safe retry.
         report = { error: String(error) };
       }
-      recordPanelAction(context, changes, report);
-      publish({ busy: false, text: describeAction(report), checked: report.checked, error: report.error,
+      const text = describeAction(report);
+      const recent = recordPanelAction(context, changes, report);
+      const diagnostic = report.error || report.pending || text === "未确认" ? recent : null;
+      publish({ busy: false, text, checked: report.checked, error: report.error, diagnostic,
         retry: report.error && report.trace?.dispatch === "notSent" ? changes : null });
       return report;
     };
@@ -101,6 +154,7 @@ function createPanelFeedback(channel, onResult) {
 
   return {
     apply,
+    copyButton,
     bind(node, id, instanceId, field) {
       const token = keyFor(id, instanceId, field);
       node.dataset.restLabel = node.textContent;

@@ -39,6 +39,7 @@ async function checkTrainer(context, row) {
   const numeric = row.value != null;
   const switching = typeof row.checked === "boolean";
   let running = !legacy;
+  const extra = numeric ? { ...row, key: "F4", label: "编辑材料数量" } : null;
   const requests = [];
   let reply;
   await context.route("**/*", async route => {
@@ -52,7 +53,7 @@ async function checkTrainer(context, row) {
       case "get_settings": return { version: "test-client", options: { overlayEnabled: true }, gameExecutables: { 42: "game.exe" } };
       case "active_panel_session": return running ? session : null;
       case "trainer_panel": return { session, hostElevated: true, numLock: true };
-      case "trainer_panel_controls": return legacy ? [] : [row];
+      case "trainer_panel_controls": return legacy ? [] : extra ? [row, extra] : [row];
       case "details": return { trainer, options: [], history: [] };
       case "search": case "homepage": return { trainers: [], page: 1, hasNext: false };
       case "overlay_status": return { visible: true, collapsed: false, orbOffset: [0, 0] };
@@ -104,14 +105,15 @@ async function checkTrainer(context, row) {
     running = true;
   }
   await main.evaluate(trainer => openDetails(trainer, null, "panel"), trainer);
-  const mainButton = main.locator(".trainer-shortcuts [data-switch-operation]");
-  const overlayButton = overlay.locator(".ov-row [data-switch-operation]");
+  const rowIn = page => page.locator(".trainer-shortcut, .ov-row").filter({ hasText: row.label });
+  const mainButton = rowIn(main).locator("[data-switch-operation]");
+  const overlayButton = rowIn(overlay).locator("[data-switch-operation]");
   await Promise.all([mainButton.waitFor(), overlayButton.waitFor()]);
   for (const [page, button, peer, source] of [
     [main, mainButton, overlayButton, "主面板"], [overlay, overlayButton, mainButton, "悬浮窗"]
   ]) {
     const previous = requests.length;
-    const input = page.locator(".trainer-number, .ov-num-input");
+    const input = rowIn(page).locator(".trainer-number, .ov-num-input");
     if (numeric) await input.fill(String(51 + previous));
     await button.evaluate(el => { el.click(); el.click(); });
     await peer.page().waitForFunction(() => document.querySelector('[data-switch-operation][aria-busy="true"]'));
@@ -153,7 +155,7 @@ async function checkTrainer(context, row) {
     }
     return;
   }
-  const input = overlay.locator(".ov-num-input");
+  const input = rowIn(overlay).locator(".ov-num-input");
   await input.fill("777");
   await overlayButton.click();
   await overlay.waitForFunction(() => document.querySelector('[aria-busy="true"]'));
@@ -165,6 +167,22 @@ async function checkTrainer(context, row) {
   const copied = await main.evaluate(() => navigator.clipboard.readText());
   for (const part of ["777","指令：未发送","焦点未就绪"]) assert.ok(copied.includes(part), copied);
   await main.evaluate(() => closeModal());
+  const extraRow = overlay.locator(".ov-row").filter({ hasText: extra.label });
+  await extraRow.locator(".ov-num-input").fill("321");
+  await extraRow.locator("[data-switch-operation]").click();
+  await overlay.waitForFunction(() => document.querySelector('[aria-busy="true"]'));
+  reply({ error: "连接尚未恢复", trace: { dispatch: "uncertain" } });
+  await extraRow.getByText("未确认", { exact: true }).waitFor();
+
+  const firstCopy = rowIn(overlay).getByRole("button", { name: "复制本次操作" });
+  await firstCopy.click();
+  await firstCopy.filter({ hasText: "已复制" }).waitFor();
+  assert.match(await overlay.evaluate(() => navigator.clipboard.readText()), /编辑物品数量[\s\S]*777[\s\S]*焦点未就绪/);
+  const secondCopy = extraRow.getByRole("button", { name: "复制本次操作" });
+  await secondCopy.click();
+  await secondCopy.filter({ hasText: "已复制" }).waitFor();
+  assert.match(await overlay.evaluate(() => navigator.clipboard.readText()), /编辑材料数量[\s\S]*321[\s\S]*连接尚未恢复/);
+
   await overlayButton.click();
   await overlay.waitForFunction(() => document.querySelector('[aria-busy="true"]'));
   assert.equal(requests.at(-1).value,"777");
@@ -178,4 +196,24 @@ async function checkTrainer(context, row) {
   assert.equal(await overlayButton.textContent(), "应用");
   assert.equal(await mainButton.textContent(), "应用");
   assert.equal(await input.inputValue(), row.value);
+  assert.equal(await overlay.getByRole("button", { name: "复制本次操作" }).count(), 0);
+
+  const filter = (label) => overlay.getByRole("button", { name: label });
+  const firstGame = session.id;
+  await filter("资源物品").click();
+  session.id++;
+  session.instanceId++;
+  await overlay.evaluate(() => refreshState());
+  const otherGame = filter("数值倍率");
+  await otherGame.click();
+  session.id = firstGame;
+  session.instanceId++;
+  await overlay.evaluate(() => refreshState());
+  assert.equal(await filter("资源物品").getAttribute("aria-pressed"), "true");
+  await overlay.reload();
+  await overlay.waitForFunction(() => document.querySelector('.ov-pill[aria-pressed="true"]')?.textContent === "资源物品");
+  session.id++;
+  session.instanceId++;
+  await overlay.evaluate(() => refreshState());
+  assert.equal(await otherGame.getAttribute("aria-pressed"), "true");
 }

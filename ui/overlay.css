@@ -704,3 +704,15 @@ button:disabled {
   white-space: nowrap;
 }
 [data-switch-operation]:not([role="switch"]) { min-width: 4.4em; white-space: nowrap; }
+
+.panel-action-copy {
+  min-width: 4em;
+  height: 22px;
+  padding-inline: 5px;
+  border-radius: 5px;
+  color: var(--ov-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.panel-action-copy[hidden] { display: none; }
+.panel-action-copy:hover { color: var(--ov-text); background: var(--ov-surface-hover); }

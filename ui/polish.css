@@ -1732,3 +1732,13 @@ body.theme-light .catalog-spotlight-glow { opacity: 0.1; }
   white-space: nowrap;
 }
 [data-switch-operation]:not([role="switch"]) { min-width: 4.4em; white-space: nowrap; }
+
+.panel-action-copy {
+  min-width: 4em;
+  padding: 3px 5px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.panel-action-copy:hover { color: var(--text-primary); background: var(--bg-card-hover); }

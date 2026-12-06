@@ -2553,6 +2553,7 @@ function trainerPanelTab(current, file) {
     control.title = action + "「" + name + "」";
     control.setAttribute("aria-label", action + " " + name + "（" + key + "）");
     const kbdNode = panelKeyButtons(trainer.id, key, label, name, control);
+    kbdNode.append(panelActions.copyButton(trainer.id, session.instanceId, field));
     return h("li", "trainer-shortcut", h("span", { class: "trainer-shortcut-name", title: name === label ? null : label }, name), kbdNode, control, feedback.node);
   });
 
@@ -2820,7 +2821,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     } else {
       action = h("button", { class: "btn btn-secondary btn-sm", type: "submit", disabled, "aria-label": "应用 " + name }, "应用");
       panelActions.bind(action, id, instanceId, field);
-      form.append(action);
+      form.append(panelActions.copyButton(id, instanceId, field), action);
     }
     controls.append(form);
   }
@@ -2838,7 +2839,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     toggle.dataset.shortcut = field;
     panelActions.bind(toggle, id, instanceId, field);
     toggle.disabled = disabled;
-    controls.append(toggle);
+    controls.append(panelActions.copyButton(id, instanceId, field), toggle);
     action = toggle;
   }
   const pinned = pinnedControls.get(current.trainer.id)?.has(field);
