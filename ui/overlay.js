@@ -15,7 +15,7 @@ const trainerPresets = new Map();
 const recentPlayed = new Map();
 const drafts = new Map();
 const pendingFields = new Set();
-const switchFeedback = createSwitchFeedback(syncChannel, ({ id, instanceId, field, checked }) => {
+const panelActions = createPanelFeedback(syncChannel, ({ id, instanceId, field, checked }) => {
   if (activeSession?.id !== id || activeSession.instanceId !== instanceId) return;
   const row = nativeControls.find((item) => JSON.stringify([item.key, item.label]) === field);
   if (row && row.checked !== checked) {
@@ -228,49 +228,24 @@ async function applyControl(trainerId, item, changes) {
   const instance = activeSession.instanceId;
   const sameSession = () => activeSession?.id === trainerId && activeSession.instanceId === instance;
   const pendingKey = JSON.stringify([instance, field]);
-  if (pendingFields.has(pendingKey) || switchFeedback.busy(trainerId, instance, field)) return;
+  if (pendingFields.has(pendingKey) || panelActions.busy(trainerId, instance, field)) return;
   pendingFields.add(pendingKey);
   clearTimeout(leaveTimer);
   try {
-    if (item.enabled !== undefined) {
-      const send = () => invoke("apply_trainer_panel_control", {
-        instanceId: instance,
-        id: trainerId,
-        key: item.key,
-        label: item.label,
-        followUp: typeof changes.checked === "boolean",
-        ...changes
-      });
-      const res = typeof changes.checked === "boolean"
-        ? await switchFeedback.apply(trainerId, instance, field, send) : await send();
-      if (!res || !sameSession()) return;
-      if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
-      if (res?.pending) {
-        flashHint("开关状态仍未确认，可查看原窗口。", "neutral");
-        return;
-      }
-      if (typeof res?.checked === "boolean") {
-        const target = nativeControls.find((c) => c.key === item.key && c.label === item.label);
-        if (target) target.checked = res.checked;
-        flashHint((res.checked ? "已开启：" : "已关闭：") + (translatedOptions.get(item.label) || item.label));
-      } else {
-        flashHint("已应用：" + (translatedOptions.get(item.label) || item.label));
-      }
-    } else {
-      await invoke("trigger_trainer_panel_shortcut", { id: trainerId, key: item.key });
-      flashHint("已触发 " + item.key);
+    const native = item.enabled !== undefined;
+    const command = native ? "apply_trainer_panel_control" : "trigger_trainer_panel_shortcut";
+    const args = { id: trainerId, instanceId: instance, key: item.key, detailed: true };
+    if (native) Object.assign(args, { label: item.label, followUp: true }, changes);
+    const context = { session: activeSession, version: prefs?.version, game: gameTitleFor(trainerId),
+      source: "悬浮窗", name: translatedOptions.get(item.label) || item.label, key: item.key };
+    const report = await panelActions.apply(trainerId, instance, field, context, changes, () => invoke(command, args));
+    if (!report || !sameSession()) return;
+    if (report.error) {
+      if (["等待游戏启动并连接修改器。", "暂时无法读取修改器控件。"].includes(report.error)) controlsUnavailable = true;
+      return;
     }
+    if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
     syncChannel?.postMessage({ type: "panel-changed", id: trainerId });
-  } catch (err) {
-    if (sameSession()) {
-      const message = String(err);
-      if (["等待游戏启动并连接修改器。", "暂时无法读取修改器控件。"].includes(message)) {
-        controlsUnavailable = true;
-        flashHint("上次操作未执行，连接恢复后可重试。", "neutral");
-      } else {
-        flashHint(message, "err");
-      }
-    }
   } finally {
     pendingFields.delete(pendingKey);
     scheduleCollapse();
@@ -374,12 +349,13 @@ function renderControlRow(trainerId, item, idx, connected) {
       "aria-label": zhName,
       disabled,
       onclick: () => {
-        const changes = { checked: !item.checked };
+        const retry = panelActions.retry(trainerId, activeSession.instanceId, field);
+        const changes = retry ? { ...retry } : { checked: !item.checked };
         if (!item.checked && drafts.has(field)) changes.value = drafts.get(field);
         void applyControl(trainerId, item, changes);
       }
     });
-    switchFeedback.bind(sw, trainerId, activeSession.instanceId, field);
+    panelActions.bind(sw, trainerId, activeSession.instanceId, field);
     primaryTrigger = sw;
     rightNodes.push(sw);
   } else if (!isNative || item.value === null) {
@@ -389,6 +365,7 @@ function renderControlRow(trainerId, item, idx, connected) {
       disabled,
       onclick: () => void applyControl(trainerId, item, {})
     }, isNative ? "执行" : "触发");
+    panelActions.bind(act, trainerId, activeSession.instanceId, field);
     primaryTrigger = act;
     rightNodes.push(act);
   }
@@ -432,6 +409,7 @@ function renderControlRow(trainerId, item, idx, connected) {
       disabled,
       onclick: () => void applyControl(trainerId, item, { value: input.value })
     }, "应用") : null;
+    if (applyBtn) panelActions.bind(applyBtn, trainerId, activeSession.instanceId, field);
     if (!primaryTrigger) primaryTrigger = applyBtn;
     numBar = h("div", "ov-num-bar", step("−", -1), input, step("+", 1), applyBtn);
   }
@@ -925,7 +903,7 @@ window.addEventListener("storage", (event) => {
 });
 
 syncChannel?.addEventListener("message", ({ data }) => {
-  if (data?.type === "switch-feedback") return;
+  if (data?.type === "panel-feedback") return;
   if (data?.type === "panel-changed") { void refreshState(); return; }
   sharedDataChanged(data?.type === "settings-changed");
 });

@@ -1720,3 +1720,19 @@ body.theme-light .catalog-spotlight-glow { opacity: 0.1; }
   text-align: center;
   line-height: 1;
 }
+
+.trainer-switch[data-feedback]:not([data-feedback=""]) .trainer-switch-track { display: none; }
+.trainer-switch[data-feedback]:not([data-feedback=""])::before {
+  content: attr(data-feedback);
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+[data-switch-operation]:not([role="switch"]) { min-width: 4.4em; white-space: nowrap; }

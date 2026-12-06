@@ -1,0 +1,155 @@
+"use strict";
+
+// Run the shipped webviews against deterministic trainer IPC fixtures on Windows Edge.
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fs = require("node:fs");
+const { chromium } = require("playwright-core");
+const { test } = require("node:test");
+
+const ui = path.resolve(__dirname, "../ui");
+const origin = "http://127.0.0.1:47881";
+const controls = [
+  { key: "F1", label: "恢复能量" },
+  { key: "F2", label: "无限体力", checked: false, enabled: true, value: null },
+  { key: "F3", label: "编辑物品数量", checked: null, enabled: true, value: "10" }
+];
+
+test("main and overlay handle shortcut, switch and numeric trainers", async (t) => {
+  const browser = await chromium.launch({ channel: "msedge", headless: true });
+  t.after(() => browser.close());
+  for (const control of controls) {
+    await t.test(control.label, async () => {
+      const context = await browser.newContext({ permissions: ["clipboard-read", "clipboard-write"] });
+      try {
+        await checkTrainer(context, { ...control });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});
+
+async function checkTrainer(context, row) {
+  const trainer = { id: 42, title: "样例游戏", platforms: [], options: 1 };
+  const session = { id: 42, instanceId: 101, key: "test-version", rootId: "test-root",
+    fileName: "样例游戏 v1.2 Trainer.exe", ready: true, background: true,
+    gameConnection: "connected", shortcuts: [{ key: row.key, label: row.label }] };
+  const legacy = row.enabled === undefined;
+  const numeric = row.value != null;
+  const switching = typeof row.checked === "boolean";
+  const requests = [];
+  let reply;
+  await context.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    const file = url.pathname.slice(1);
+    if (url.origin !== origin || !/^[a-zA-Z0-9_.-]+$/.test(file) || file.startsWith(".") || !fs.existsSync(path.join(ui, file))) return route.abort();
+    await route.fulfill({ path: path.join(ui, file) });
+  });
+  await context.exposeBinding("fixtureInvoke", async (_, cmd, args) => {
+    switch (cmd) {
+      case "get_settings": return { version: "test-client", options: { overlayEnabled: true }, gameExecutables: { 42: "game.exe" } };
+      case "active_panel_session": return session;
+      case "trainer_panel": return { session, hostElevated: true, numLock: true };
+      case "trainer_panel_controls": return legacy ? [] : [row];
+      case "details": return { trainer, options: [], history: [] };
+      case "search": case "homepage": return { trainers: [], page: 1, hasNext: false };
+      case "overlay_status": return { visible: true, collapsed: false, orbOffset: [0, 0] };
+      case "local_library": return {};
+      case "missing_files": case "running_processes": case "scan_games": case "translate_options": return [];
+      case "defender_status": return {};
+      case "apply_trainer_panel_control": case "trigger_trainer_panel_shortcut": {
+        assert.equal(cmd, legacy ? "trigger_trainer_panel_shortcut" : "apply_trainer_panel_control");
+        assert.equal(args.instanceId, session.instanceId);
+        assert.equal(args.detailed, true);
+        requests.push(args);
+        return new Promise(resolve => { reply = resolve; });
+      }
+      default: return null;
+    }
+  });
+  await context.addInitScript(() => {
+    localStorage.setItem("trainerdock.overlayAutoCollapse", "0");
+    window.__TAURI__ = { core: { invoke: (cmd, args = {}) => window.fixtureInvoke(cmd, args) },
+      event: { listen: async () => () => {} } };
+  });
+  const main = await context.newPage();
+  const overlay = await context.newPage();
+  const game = await context.newPage();
+  await Promise.all([main.goto(origin + "/index.html"), overlay.goto(origin + "/overlay.html")]);
+  await main.evaluate(trainer => openDetails(trainer, null, "panel"), trainer);
+  const mainButton = main.locator(".trainer-shortcuts [data-switch-operation]");
+  const overlayButton = overlay.locator(".ov-row [data-switch-operation]");
+  await Promise.all([mainButton.waitFor(), overlayButton.waitFor()]);
+  for (const [page, button, peer, source] of [
+    [main, mainButton, overlayButton, "主面板"], [overlay, overlayButton, mainButton, "悬浮窗"]
+  ]) {
+    const previous = requests.length;
+    const input = page.locator(".trainer-number, .ov-num-input");
+    if (numeric) await input.fill(String(51 + previous));
+    await button.evaluate(el => { el.click(); el.click(); });
+    await peer.page().waitForFunction(() => document.querySelector('[data-switch-operation][aria-busy="true"]'));
+    await peer.evaluate(el => el.click());
+    assert.equal(requests.length, previous + 1);
+    const args = requests.at(-1);
+    if (numeric) assert.equal(args.value, String(51 + previous));
+    if (switching) assert.equal(args.checked, !row.checked);
+    await game.bringToFront();
+    const trace = { dispatch: "sent", value: numeric ? "已读回请求数值" : null };
+    if (numeric) row.value = args.value;
+    if (switching) row.checked = args.checked;
+    reply({ checked: row.checked ?? null, pending: false, value: row.value ?? null, trace });
+    await page.bringToFront();
+    for (const view of [main, overlay]) {
+      await view.waitForFunction(({ switching, checked }) => {
+        const el = document.querySelector("[data-switch-operation]");
+        return el?.getAttribute("aria-busy") === "false" && (switching
+          ? el.getAttribute("aria-checked") === String(checked) : el.textContent === "已发送");
+      }, { switching, checked: row.checked });
+    }
+    const diagnostic = await main.evaluate(() => recentActionText());
+    for (const part of ["test-client", session.fileName, row.label, source, "指令：已发送"]) assert.ok(diagnostic.includes(part), diagnostic);
+    assert.equal(requests.length, previous + 1);
+  }
+
+  if (!numeric) {
+    // Verify a late result is neither painted nor actionable in the next session.
+    await mainButton.click();
+    await main.waitForFunction(() => document.querySelector('[aria-busy="true"]'));
+    session.instanceId++;
+    await Promise.all([overlay.evaluate(() => refreshState()), main.evaluate(() => refreshTrainerPanel(selection))]);
+    reply({ error: "旧会话结果", trace: { dispatch: "notSent" } });
+    await main.waitForFunction(() => recentActionText().includes("旧会话结果"));
+    for (const button of [mainButton, overlayButton]) {
+      assert.ok(!(await button.textContent()).includes("重试"));
+      assert.notEqual(await button.getAttribute("data-feedback"), "重试");
+      assert.equal(await button.getAttribute("aria-busy"), "false");
+    }
+    return;
+  }
+  const input = overlay.locator(".ov-num-input");
+  await input.fill("777");
+  await overlayButton.click();
+  await overlay.waitForFunction(() => document.querySelector('[aria-busy="true"]'));
+  reply({ error: "焦点未就绪", trace: { value: "已读回请求数值", dispatch: "notSent" } });
+  await overlay.getByText("重试", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "777");
+  await main.evaluate(() => openDiagnostics());
+  await main.getByText("复制最近一次操作", { exact: true }).click();
+  const copied = await main.evaluate(() => navigator.clipboard.readText());
+  for (const part of ["777","指令：未发送","焦点未就绪"]) assert.ok(copied.includes(part), copied);
+  await main.evaluate(() => closeModal());
+  await overlayButton.click();
+  await overlay.waitForFunction(() => document.querySelector('[aria-busy="true"]'));
+  assert.equal(requests.at(-1).value,"777");
+  // Simulate switching back to the game and a replacement trainer before the old reply.
+  await game.bringToFront();
+  session.instanceId++;
+  await Promise.all([overlay.evaluate(() => refreshState()), main.evaluate(() => refreshTrainerPanel(selection))]);
+  reply({ error: "旧修改器已退出", trace: { dispatch: "uncertain" } });
+  await overlay.bringToFront();
+  await overlay.waitForFunction(() => recentActionText().includes("旧修改器已退出"));
+  assert.equal(await overlayButton.textContent(), "应用");
+  assert.equal(await mainButton.textContent(), "应用");
+  assert.equal(await input.inputValue(), row.value);
+}

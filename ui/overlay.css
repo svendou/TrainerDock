@@ -688,3 +688,19 @@ button:disabled {
   font-weight: 700;
   line-height: 15px;
 }
+
+.ov-switch[data-feedback]:not([data-feedback=""])::after { display: none; }
+.ov-switch[data-feedback]:not([data-feedback=""])::before {
+  content: attr(data-feedback);
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--ov-surface);
+  color: var(--ov-text);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+[data-switch-operation]:not([role="switch"]) { min-width: 4.4em; white-space: nowrap; }

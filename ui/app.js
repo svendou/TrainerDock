@@ -3,7 +3,7 @@
 const { invoke, Channel } = window.__TAURI__.core;
 const tauriEvent = window.__TAURI__.event;
 const syncChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("trainerdock.sync") : null;
-const switchFeedback = createSwitchFeedback(syncChannel, ({ id, instanceId, field, checked }) => {
+const panelActions = createPanelFeedback(syncChannel, ({ id, instanceId, field, checked }) => {
   if (selection?.trainer.id !== id || selection.panel?.session?.instanceId !== instanceId) return;
   const row = selection.nativeControls?.find((item) => JSON.stringify([item.key, item.label]) === field);
   if (row && row.checked !== checked) {
@@ -531,6 +531,12 @@ function openDiagnostics() {
     body: [preview, status],
     footer: [
       button("打开 GitHub 反馈页", () => invoke("open_feedback_page"), "secondary", "external"),
+      button("复制最近一次操作", async () => {
+        const text = recentActionText();
+        if (!text) { status.textContent = "暂无面板操作记录。"; return; }
+        await navigator.clipboard.writeText(text);
+        status.textContent = "已复制最近一次操作。";
+      }, "secondary", "copy"),
       button("复制诊断信息", async () => {
         await navigator.clipboard.writeText(preview.value);
         status.textContent = "已复制诊断信息。";
@@ -2519,21 +2525,21 @@ function trainerPanelTab(current, file) {
     const isToggle = /^(?:infinite\b|god mode\b|invincib|instant .+ cooldown|no .+ cooldown|无限|无敌|法术瞬间冷却|变身瞬间冷却)/i.test(label);
     const action = isToggle ? "切换" : "执行";
     const field = JSON.stringify([key, label]);
+    const pendingKey = JSON.stringify([session.instanceId, field]);
     const pending = current.panelControlsPending ??= new Set();
     const feedback = panelRowFeedback(current, field);
     const control = button(action, async () => {
-      if (pending.has(field)) return;
-      pending.add(field);
+      if (pending.has(pendingKey)) return;
+      pending.add(pendingKey);
       control.disabled = true;
       const keyButton = kbdNode.querySelector(".panel-key-action");
       if (keyButton) keyButton.disabled = true;
       try {
-        await invokePanelAction("trigger_trainer_panel_shortcut", { id: trainer.id, key });
-        feedback.show("已发送 " + key + "。");
+        await runPanelControl(current, field, name, key, {}, "trigger_trainer_panel_shortcut", {});
       } catch (error) {
         feedback.show(String(error), true);
       } finally {
-        pending.delete(field);
+        pending.delete(pendingKey);
         const active = current.panel?.session;
         control.disabled = active?.gameConnection !== "connected";
         if (keyButton) keyButton.disabled = control.disabled;
@@ -2541,7 +2547,8 @@ function trainerPanelTab(current, file) {
         if (selection === current) await refreshTrainerPanel(current);
       }
     }, "secondary");
-    control.disabled = waitingForGame || pending.has(field);
+    control.disabled = waitingForGame || pending.has(pendingKey);
+    panelActions.bind(control, trainer.id, session.instanceId, field);
     control.dataset.shortcut = key;
     control.title = action + "「" + name + "」";
     control.setAttribute("aria-label", action + " " + name + "（" + key + "）");
@@ -2713,6 +2720,14 @@ function stepNumericValue(raw, dir) {
   return hasDecimal ? String(Math.round(next * 100) / 100) : String(Math.round(next));
 }
 
+function runPanelControl(current, field, name, key, changes, command, args) {
+  const session = current.panel.session;
+  const id = current.trainer.id;
+  const context = { session, version: prefs?.version, game: labelFor(current.trainer), source: "主面板", name, key };
+  return panelActions.apply(id, session.instanceId, field, context, changes, () =>
+    invokePanelAction(command, { ...args, id, key, instanceId: session.instanceId, detailed: true }));
+}
+
 function trainerNativeControl(current, { name, key, label, checked, enabled, value }) {
   const field = JSON.stringify([key, label]);
   const feedback = panelRowFeedback(current, field);
@@ -2725,7 +2740,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
   const isSwitch = checked !== null;
   const controls = h("div", "trainer-native-actions");
   const send = async (changes) => {
-    if (!enabled || pending.has(pendingKey) || switchFeedback.busy(id, instanceId, field)) return;
+    if (!enabled || pending.has(pendingKey) || panelActions.busy(id, instanceId, field)) return;
     let switchUpdated = false;
     const session = current.panel.session;
     pending.add(pendingKey);
@@ -2733,16 +2748,11 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     const keyButton = kbdNode.querySelector(".panel-key-action");
     if (keyButton) keyButton.disabled = true;
     try {
-      const switching = typeof changes.checked === "boolean";
-      const apply = () => invokePanelAction("apply_trainer_panel_control", { id, instanceId, key, label, followUp: switching, ...changes });
-      const result = switching ? await switchFeedback.apply(id, instanceId, field, apply) : await apply();
+      const result = await runPanelControl(current, field, name, key, changes, "apply_trainer_panel_control", { label, followUp: true, ...changes });
       const active = current.panel?.session;
       if (!result || selection !== current || !active || active.instanceId !== instanceId || active.rootId !== session.rootId || active.key !== session.key) return;
+      if (result.error) return;
       if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
-      if (result.pending) {
-        feedback.show("开关状态仍未确认，可查看原窗口。");
-        return;
-      }
       if (typeof result.checked === "boolean") {
         const row = current.nativeControls?.find((item) => item.key === key && item.label === label);
         if (row) {
@@ -2809,13 +2819,15 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
       });
     } else {
       action = h("button", { class: "btn btn-secondary btn-sm", type: "submit", disabled, "aria-label": "应用 " + name }, "应用");
+      panelActions.bind(action, id, instanceId, field);
       form.append(action);
     }
     controls.append(form);
   }
   if (isSwitch) {
     const toggle = button(h("span", { class: "trainer-switch-track", "aria-hidden": "true" }), () => {
-      const changes = { checked: !checked };
+      const retry = panelActions.retry(id, instanceId, field);
+      const changes = retry ? { ...retry } : { checked: !checked };
       if (!checked && drafts.has(field)) changes.value = drafts.get(field);
       return send(changes);
     });
@@ -2824,7 +2836,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     toggle.setAttribute("aria-checked", String(checked));
     toggle.setAttribute("aria-label", name);
     toggle.dataset.shortcut = field;
-    switchFeedback.bind(toggle, id, instanceId, field);
+    panelActions.bind(toggle, id, instanceId, field);
     toggle.disabled = disabled;
     controls.append(toggle);
     action = toggle;

@@ -734,11 +734,23 @@ async fn trigger_trainer_panel_shortcut(
     window: tauri::WebviewWindow,
     id: u64,
     key: String,
-) -> Result<(), String> {
+    instance_id: Option<u32>,
+    detailed: Option<bool>,
+) -> Result<panel::ActionReport, String> {
     blocking(move || {
-        window
+        let mut trace = panel::ActionTrace::default();
+        let result = window
             .state::<panel::Panel>()
-            .trigger(&window, window.state::<Store>().inner(), id, &key)
+            .trigger(
+                &window,
+                window.state::<Store>().inner(),
+                id,
+                &key,
+                instance_id,
+                &mut trace.dispatch,
+            )
+            .map(|_| panel::ControlResult::default());
+        trace.report(result, detailed.unwrap_or(false))
     })
     .await
 }
@@ -759,9 +771,11 @@ async fn apply_trainer_panel_control(
     value: Option<String>,
     follow_up: Option<bool>,
     instance_id: Option<u32>,
+    detailed: Option<bool>,
     window: tauri::WebviewWindow,
-) -> Result<panel::ControlResult, String> {
+) -> Result<panel::ActionReport, String> {
     blocking(move || {
+        let mut trace = panel::ActionTrace::default();
         let result = window.state::<panel::Panel>().apply_control(
             &window,
             window.state::<Store>().inner(),
@@ -771,11 +785,12 @@ async fn apply_trainer_panel_control(
             checked,
             value.as_deref(),
             instance_id,
-        )?;
-        if result.pending && !follow_up.unwrap_or(false) {
+            &mut trace,
+        );
+        if result.as_ref().is_ok_and(|r| r.pending) && !follow_up.unwrap_or(false) {
             return Err("原修改器尚未确认开关，请查看原窗口。".into());
         }
-        Ok(result)
+        trace.report(result, detailed.unwrap_or(false))
     })
     .await
 }

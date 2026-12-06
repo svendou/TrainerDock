@@ -325,6 +325,7 @@ const WUKONG_SHORTCUTS: [ProfileShortcut; 10] = [
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    file_name: String,
     instance_id: u32,
     root_id: String,
     key: String,
@@ -337,6 +338,7 @@ pub struct Session {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveSession {
+    pub file_name: String,
     pub id: u64,
     pub instance_id: u32,
     pub root_id: String,
@@ -362,6 +364,51 @@ pub struct Control {
     enabled: bool,
     checked: Option<bool>,
     value: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Dispatch {
+    #[default]
+    NotSent,
+    Uncertain,
+    Sent,
+}
+
+#[derive(Default, Serialize)]
+pub struct ActionTrace {
+    pub value: Option<&'static str>,
+    pub dispatch: Dispatch,
+}
+
+#[derive(Serialize)]
+pub struct ActionReport {
+    #[serde(flatten)]
+    pub result: ControlResult,
+    pub trace: ActionTrace,
+    pub error: Option<String>,
+}
+
+impl ActionTrace {
+    pub fn report(
+        self,
+        result: Result<ControlResult, String>,
+        detailed: bool,
+    ) -> Result<ActionReport, String> {
+        match result {
+            Ok(result) => Ok(ActionReport {
+                result,
+                trace: self,
+                error: None,
+            }),
+            Err(error) if detailed => Ok(ActionReport {
+                result: ControlResult::default(),
+                trace: self,
+                error: Some(error),
+            }),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -433,6 +480,7 @@ mod windows {
     }
 
     struct Process {
+        file_name: String,
         handle: OwnedHandle,
         pid: u32,
         id: u64,
@@ -591,7 +639,11 @@ mod windows {
         }
     }
 
-    fn synthesize_chord(chord: Chord, wait_modifiers_release: bool) -> Result<(), String> {
+    fn synthesize_chord(
+        chord: Chord,
+        wait_modifiers_release: bool,
+        dispatch: &mut Dispatch,
+    ) -> Result<(), String> {
         unsafe {
             if chord.numpad && !ensure_num_lock() {
                 return Err("请先打开键盘 Num Lock。".into());
@@ -670,12 +722,14 @@ mod windows {
                         .into(),
                 );
             }
+            *dispatch = Dispatch::Uncertain;
             // Hold the chord long enough (~70ms) for FLiNG's GetAsyncKeyState polling loop.
             std::thread::sleep(Duration::from_millis(70));
             let released = SendInput(ups.len() as u32, ups.as_ptr(), event_size) as usize;
             if sent != downs.len() || released != ups.len() {
                 return Err("Windows 未能完整发送快捷键，请尝试以管理员身份重启。".into());
             }
+            *dispatch = Dispatch::Sent;
             Ok(())
         }
     }
@@ -745,6 +799,7 @@ mod windows {
             store: &crate::settings::Store,
             chord: Chord,
             button: Option<&IUIAutomationElement>,
+            dispatch: &mut Dispatch,
         ) -> Result<(), String> {
             if store
                 .hotkey_bindings_for(self.id)
@@ -805,7 +860,7 @@ mod windows {
             if !self.accepts_panel_input(unsafe { GetForegroundWindow() }, host, store) {
                 return Err("请先切回 TrainerDock，再执行这项功能。".into());
             }
-            synthesize_chord(chord, false)
+            synthesize_chord(chord, false, dispatch)
         }
 
         fn attachment(&self, hwnd: HWND) -> Attachment {
@@ -1007,6 +1062,7 @@ mod windows {
                 }
             }
             Some(ActiveSession {
+                file_name: self.file_name.clone(),
                 id: self.id,
                 instance_id: self.pid,
                 root_id: self.root_id.clone(),
@@ -1135,6 +1191,7 @@ mod windows {
             }
             let _thread = unsafe { OwnedHandle::from_raw_handle(launched.hThread) };
             let process = Arc::new(Process {
+                file_name: crate::file_name(file),
                 handle: unsafe { OwnedHandle::from_raw_handle(launched.hProcess) },
                 pid: launched.dwProcessId,
                 id,
@@ -1235,6 +1292,7 @@ mod windows {
                 return Ok(None);
             };
             Ok(Some(Session {
+                file_name: summary.file_name,
                 instance_id: summary.instance_id,
                 root_id: summary.root_id,
                 key: summary.key,
@@ -1306,6 +1364,7 @@ mod windows {
             checked: Option<bool>,
             value: Option<&str>,
             instance_id: Option<u32>,
+            trace: &mut ActionTrace,
         ) -> Result<ControlResult, String> {
             let active = self.active()?;
             let process = active
@@ -1327,11 +1386,27 @@ mod windows {
                 return Err("请切回 TrainerDock 或关联游戏，再执行这项功能。".into());
             }
             let shortcut = parse_chord(key).map(|chord| {
-                move |button: &IUIAutomationElement| {
-                    process.send_panel_key(host, previous_foreground, store, chord, Some(button))
+                move |button: &IUIAutomationElement, dispatch: &mut Dispatch| {
+                    process.send_panel_key(
+                        host,
+                        previous_foreground,
+                        store,
+                        chord,
+                        Some(button),
+                        dispatch,
+                    )
                 }
             });
-            let result = controls::apply(hwnd, process.pid, key, label, checked, value, shortcut)?;
+            let result = controls::apply(
+                hwnd,
+                process.pid,
+                key,
+                label,
+                checked,
+                value,
+                shortcut,
+                trace,
+            )?;
             let pid = process.pid;
             drop(active);
             if !result.pending || instance_id.is_none() {
@@ -1388,7 +1463,7 @@ mod windows {
                 Ok(res) => Ok(res),
                 Err(err) => {
                     if let Some(chord) = parse_chord(key) {
-                        synthesize_chord(chord, true)?;
+                        synthesize_chord(chord, true, &mut Dispatch::default())?;
                         Ok(ControlResult::default())
                     } else {
                         Err(err)
@@ -1439,11 +1514,15 @@ mod windows {
             store: &crate::settings::Store,
             id: u64,
             key: &str,
+            instance_id: Option<u32>,
+            dispatch: &mut Dispatch,
         ) -> Result<(), String> {
             let active = self.active()?;
             let process = active
                 .as_ref()
-                .filter(|process| process.id == id)
+                .filter(|process| {
+                    process.id == id && instance_id.is_none_or(|pid| pid == process.pid)
+                })
                 .cloned()
                 .ok_or("修改器已退出。")?;
             drop(active);
@@ -1461,7 +1540,14 @@ mod windows {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             let host = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
-            process.send_panel_key(host, unsafe { GetForegroundWindow() }, store, chord, None)
+            process.send_panel_key(
+                host,
+                unsafe { GetForegroundWindow() },
+                store,
+                chord,
+                None,
+                dispatch,
+            )
         }
     }
 }
@@ -1533,6 +1619,8 @@ impl Panel {
         _: &crate::settings::Store,
         _: u64,
         _: &str,
+        _: Option<u32>,
+        _: &mut Dispatch,
     ) -> Result<(), String> {
         Err("控制面板适用于 Windows。".into())
     }

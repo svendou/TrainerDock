@@ -1,4 +1,4 @@
-use super::{Control, ControlResult};
+use super::{ActionTrace, Control, ControlResult, Dispatch};
 use windows::{
     core::{Interface, Result, BSTR},
     Win32::{
@@ -260,7 +260,10 @@ pub(super) fn apply(
     label: &str,
     checked: Option<bool>,
     value: Option<&str>,
-    shortcut: Option<impl FnOnce(&IUIAutomationElement) -> std::result::Result<(), String>>,
+    shortcut: Option<
+        impl FnOnce(&IUIAutomationElement, &mut Dispatch) -> std::result::Result<(), String>,
+    >,
+    trace: &mut ActionTrace,
 ) -> std::result::Result<ControlResult, String> {
     let value = if let Some(value) = value {
         let value = value.trim();
@@ -287,9 +290,14 @@ pub(super) fn apply(
     }
     let toggle = row.toggle.ok_or("该功能当前无法操作。")?;
     // Some WPF toggle peers change IsChecked without raising the trainer's Click event.
-    let activate = || match shortcut {
-        Some(send) => send(row.button.as_ref().ok_or("找不到原修改器按钮。")?),
-        None => unsafe { toggle.Toggle() }.map_err(|_| "原修改器未能执行该功能。".to_owned()),
+    let activate = |dispatch: &mut Dispatch| match shortcut {
+        Some(send) => send(row.button.as_ref().ok_or("找不到原修改器按钮。")?, dispatch),
+        None => {
+            *dispatch = Dispatch::Uncertain;
+            unsafe { toggle.Toggle() }.map_err(|_| "原修改器未能执行该功能。".to_owned())?;
+            *dispatch = Dispatch::Sent;
+            Ok(())
+        }
     };
     let mut result = ControlResult::default();
     unsafe {
@@ -302,6 +310,7 @@ pub(super) fn apply(
                 .ok()
                 .and_then(|v| v.to_string().parse::<f64>().ok());
             if existing != requested {
+                trace.value = Some("已尝试写入");
                 number
                     .SetValue(&BSTR::from(value))
                     .map_err(|_| "原修改器无法写入该数值。")?;
@@ -313,6 +322,7 @@ pub(super) fn apply(
             if actual.parse::<f64>().ok() != requested {
                 return Err("原修改器拒绝了该数值。".into());
             }
+            trace.value = Some("已读回请求数值");
             result.value = Some(actual);
             if !row.adjustable {
                 // A provider with an Invoke pattern can apply the edit without keyboard focus.
@@ -322,12 +332,14 @@ pub(super) fn apply(
                         .ok()
                 });
                 if let Some(apply_button) = apply_button {
+                    trace.dispatch = Dispatch::Uncertain;
                     apply_button
                         .Invoke()
                         .map_err(|_| "无法确认应用结果，请查看原修改器。")?;
+                    trace.dispatch = Dispatch::Sent;
                     return Ok(result);
                 }
-                activate()?;
+                activate(&mut trace.dispatch)?;
                 return Ok(result);
             }
         }
@@ -339,7 +351,7 @@ pub(super) fn apply(
                 .CurrentToggleState()
                 .map_err(|_| "无法读取开关状态。")?;
             if (state == ToggleState_On) != checked {
-                activate()?;
+                activate(&mut trace.dispatch)?;
             }
             let expected = if checked {
                 ToggleState_On
