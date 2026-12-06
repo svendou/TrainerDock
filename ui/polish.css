@@ -920,10 +920,10 @@ body.theme-light .drawer-ambient-glow img { opacity: 0.12; }
   text-overflow: ellipsis;
 }
 .card-title-en { margin: 1px 0 0; }
-.drawer-with-panel .drawer-hero .cover-wrap { max-height: clamp(44px, 7vh, 66px); height: clamp(44px, 7vh, 66px); }
-.drawer-with-panel .drawer-title { padding-block: 8px 6px; }
-.drawer-with-panel .drawer-subtitle-en { display: none; }
-.drawer-with-panel .drawer-body { min-height: 0; padding-top: 10px; }
+.drawer-with-controls .drawer-hero .cover-wrap { height: clamp(88px, 16dvh, 176px); }
+.drawer-with-controls .drawer-title { padding-block: 8px 6px; }
+.drawer-with-controls .drawer-subtitle-en { display: none; }
+.drawer-with-controls .drawer-body { min-height: 0; padding-top: 10px; }
 .trainer-panel { container-type: inline-size; }
 .trainer-panel-locked { position: relative; height: 100%; overflow: hidden; }
 .trainer-panel-locked .trainer-shortcuts { opacity: .28; }

@@ -2939,7 +2939,7 @@ function renderDetails() {
   } else {
     body.append(activeTab ? trainerPanelTab(selection, file) : filesTab(selection));
   }
-  drawer.classList.toggle("drawer-with-panel", Boolean(activeTab));
+  drawer.classList.toggle("drawer-with-controls", body.firstElementChild?.matches(".trainer-panel") === true);
   const focusedFavorite = drawer.contains(document.activeElement) && document.activeElement.classList.contains("drawer-favorite");
   const focusedTab = drawer.contains(document.activeElement) && document.activeElement.dataset.detailTab;
   const panelFocus = activeTab && drawer.contains(document.activeElement) ? document.activeElement : null;
