@@ -156,7 +156,9 @@ mod imp {
             let (left, top) = if collapsed {
                 (orb_x, orb_y)
             } else if inner.positioned && !inner.collapsed {
-                (pos.x, orb_y)
+                // Keep the top edge still when filters or row counts change.
+                // Only move far enough to keep the orb inside the smaller panel.
+                (pos.x, pos.y.max(orb_y + px(ORB_SIZE).min(height) - height))
             } else {
                 (orb_x + px(ORB_SIZE) - width, orb_y)
             };

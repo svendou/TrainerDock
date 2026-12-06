@@ -381,7 +381,10 @@ mod windows {
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
         },
         path::{Path, PathBuf},
-        sync::{Arc, Mutex, MutexGuard},
+        sync::{
+            atomic::{AtomicBool, AtomicIsize, Ordering},
+            Arc, Mutex, MutexGuard,
+        },
         time::Duration,
     };
     use windows_sys::Win32::{
@@ -422,6 +425,13 @@ mod windows {
         disconnected_at: Option<std::time::Instant>,
     }
 
+    struct AttachedGame {
+        pid: u32,
+        handle: OwnedHandle,
+        window: isize,
+        checked_at: std::time::Instant,
+    }
+
     struct Process {
         handle: OwnedHandle,
         pid: u32,
@@ -432,6 +442,9 @@ mod windows {
         started_at: std::time::Instant,
         background: Mutex<Background>,
         lifecycle: Mutex<Lifecycle>,
+        attached_game: Mutex<Option<AttachedGame>>,
+        control_window: AtomicIsize,
+        has_process_label: AtomicBool,
     }
 
     struct Background {
@@ -467,6 +480,7 @@ mod windows {
         pid: u32,
         main: HWND,
         main_rank: (bool, bool),
+        preferred: isize,
         visible: Vec<HWND>,
     }
 
@@ -543,6 +557,7 @@ mod windows {
         Connected(u32),
         Unattached,
         MissingLabel,
+        Unavailable,
     }
 
     pub fn num_lock_enabled() -> bool {
@@ -731,21 +746,67 @@ mod windows {
             if hwnd.is_null() {
                 return Attachment::Unattached;
             }
-            match controls::game_process_id(hwnd, self.pid) {
-                Ok(controls::ProcessIdProbe::Attached(pid))
-                    if pid != self.pid
-                        && pid != std::process::id()
-                        && live_process(pid, 0).is_some() =>
-                {
-                    Attachment::Connected(pid)
-                }
-                Ok(controls::ProcessIdProbe::MissingLabel)
-                    if self.started_at.elapsed() >= Duration::from_millis(1500) =>
-                {
-                    Attachment::MissingLabel
-                }
-                _ => Attachment::Unattached,
+            let Ok(mut cached) = self.attached_game.lock() else {
+                return Attachment::Unavailable;
+            };
+            let live = cached.as_ref().filter(|game| {
+                game.window == hwnd as isize
+                    && unsafe { WaitForSingleObject(game.handle.as_raw_handle(), 0) }
+                        == WAIT_TIMEOUT
+            });
+            if let Some(game) = live.filter(|g| g.checked_at.elapsed() < Duration::from_millis(350))
+            {
+                return Attachment::Connected(game.pid);
             }
+
+            let mut probe = controls::game_process_id(hwnd, self.pid);
+            if live.is_some() && !matches!(probe, Ok(controls::ProcessIdProbe::Attached(_))) {
+                // A provider rebuilding its UI can briefly lose even the PID label.
+                std::thread::sleep(Duration::from_millis(90));
+                probe = controls::game_process_id(hwnd, self.pid);
+            }
+            if matches!(
+                probe,
+                Ok(controls::ProcessIdProbe::Attached(_) | controls::ProcessIdProbe::Unattached)
+            ) {
+                self.has_process_label.store(true, Ordering::Relaxed);
+            }
+            match probe {
+                Ok(controls::ProcessIdProbe::Attached(pid))
+                    if pid != self.pid && pid != std::process::id() =>
+                {
+                    if let Some(handle) = live_process(pid, 0) {
+                        self.control_window.store(hwnd as isize, Ordering::Relaxed);
+                        *cached = Some(AttachedGame {
+                            pid,
+                            handle,
+                            window: hwnd as isize,
+                            checked_at: std::time::Instant::now(),
+                        });
+                        return Attachment::Connected(pid);
+                    }
+                }
+                Ok(controls::ProcessIdProbe::MissingLabel) | Err(_) => {
+                    if let Some(game) = live.filter(|g| {
+                        g.checked_at.elapsed() < Duration::from_secs(2)
+                            && unsafe { WaitForSingleObject(g.handle.as_raw_handle(), 0) }
+                                == WAIT_TIMEOUT
+                    }) {
+                        return Attachment::Connected(game.pid);
+                    }
+                    *cached = None;
+                    return if probe.is_ok()
+                        && self.started_at.elapsed() >= Duration::from_millis(1500)
+                    {
+                        Attachment::MissingLabel
+                    } else {
+                        Attachment::Unavailable
+                    };
+                }
+                _ => {}
+            }
+            *cached = None;
+            Attachment::Unattached
         }
 
         fn game_connection(
@@ -763,6 +824,14 @@ mod windows {
             let known_exe = store.game_executable(self.id);
             let known_running = known_exe.as_deref().is_some_and(game_image_is_running);
             match attachment {
+                Attachment::MissingLabel if self.has_process_label.load(Ordering::Relaxed) => (
+                    if known_running {
+                        GameConnection::WaitingForTrainer
+                    } else {
+                        GameConnection::WaitingForGame
+                    },
+                    false,
+                ),
                 Attachment::MissingLabel if known_running => (GameConnection::Connected, true),
                 // Classic windows without native controls already support the shortcut panel.
                 Attachment::MissingLabel
@@ -771,7 +840,7 @@ mod windows {
                 {
                     (GameConnection::Connected, false)
                 }
-                Attachment::Unattached if known_running => {
+                Attachment::Unattached | Attachment::Unavailable if known_running => {
                     (GameConnection::WaitingForTrainer, false)
                 }
                 _ => (GameConnection::WaitingForGame, false),
@@ -791,6 +860,7 @@ mod windows {
                 pid: self.pid,
                 main: std::ptr::null_mut(),
                 main_rank: (false, false),
+                preferred: self.control_window.load(Ordering::Relaxed),
                 visible: Vec::new(),
             };
             if self.is_running() {
@@ -891,6 +961,14 @@ mod windows {
                 let visible = IsWindowVisible(hwnd) != 0;
                 if visible {
                     windows.visible.push(hwnd);
+                }
+                // Keep using the verified control window when z-order changes.
+                if hwnd as isize == windows.preferred {
+                    windows.main = hwnd;
+                    return 1;
+                }
+                if !windows.main.is_null() && windows.main as isize == windows.preferred {
+                    return 1;
                 }
                 let titled = GetWindowTextLengthW(hwnd) > 0;
                 let owner = GetWindow(hwnd, GW_OWNER);
@@ -1003,6 +1081,9 @@ mod windows {
                     hidden: Vec::new(),
                 }),
                 lifecycle: Mutex::new(Lifecycle::default()),
+                attached_game: Mutex::default(),
+                control_window: AtomicIsize::default(),
+                has_process_label: AtomicBool::default(),
             });
             let watched = Arc::downgrade(&process);
             let watcher_app = app.clone();
@@ -1133,7 +1214,20 @@ mod windows {
             if hwnd.is_null() {
                 return Ok(Vec::new());
             }
-            controls::read(hwnd, process.pid).map_err(|_| "暂时无法读取修改器控件。".into())
+            let rows = controls::read(hwnd, process.pid).map_err(|_| "暂时无法读取修改器控件。")?;
+            if !rows.is_empty() {
+                process
+                    .control_window
+                    .store(hwnd as isize, Ordering::Relaxed);
+            } else {
+                let _ = process.control_window.compare_exchange(
+                    hwnd as isize,
+                    0,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            }
+            Ok(rows)
         }
 
         pub fn apply_control(

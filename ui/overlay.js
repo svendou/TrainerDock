@@ -29,6 +29,7 @@ let filesByGame = {};
 let activeSession = null;
 let panelInfo = null;
 let nativeControls = [];
+let controlsUnavailable = false;
 let collapsed = true;
 let overlayVisible = false;
 let stateRevision = 0;
@@ -223,7 +224,7 @@ async function ensureTranslations(trainerId, items) {
 
 async function applyControl(trainerId, item, changes) {
   const field = JSON.stringify([item.key, item.label]);
-  if (activeSession?.id !== trainerId) return;
+  if (activeSession?.id !== trainerId || activeSession.gameConnection !== "connected" || controlsUnavailable) return;
   const instance = activeSession.instanceId;
   const sameSession = () => activeSession?.id === trainerId && activeSession.instanceId === instance;
   const pendingKey = JSON.stringify([instance, field]);
@@ -261,7 +262,15 @@ async function applyControl(trainerId, item, changes) {
     }
     syncChannel?.postMessage({ type: "panel-changed", id: trainerId });
   } catch (err) {
-    if (sameSession()) flashHint(String(err), "err");
+    if (sameSession()) {
+      const message = String(err);
+      if (["等待游戏启动并连接修改器。", "暂时无法读取修改器控件。"].includes(message)) {
+        controlsUnavailable = true;
+        flashHint("上次操作未执行，连接恢复后可重试。", "neutral");
+      } else {
+        flashHint(message, "err");
+      }
+    }
   } finally {
     pendingFields.delete(pendingKey);
     scheduleCollapse();
@@ -492,7 +501,7 @@ function render(force = false) {
 
   const session = activeSession;
   const trainerId = session?.id || 0;
-  const connected = session?.gameConnection === "connected";
+  const connected = session?.ready && session.gameConnection === "connected" && !controlsUnavailable;
   const shortcuts = nativeControls.length ? nativeControls : (panelInfo?.session?.shortcuts || []);
   const activeCount = shortcuts.filter((it) => it.checked === true).length;
   const title = session ? gameTitleFor(trainerId) : "TrainerDock";
@@ -502,6 +511,7 @@ function render(force = false) {
       ? "正在挂起修改器…"
       : connected
         ? ("已连接游戏" + (activeCount ? " · 已开 " + activeCount + " 项" : ""))
+        : session.gameConnection === "connected" ? "正在重新读取修改器控件…"
         : session.gameConnection === "waitingForTrainer"
           ? "检测到游戏，等待挂载"
           : "等待游戏启动";
@@ -513,6 +523,7 @@ function render(force = false) {
   // Avoid disrupting active numeric input typing unless forced
   const activeInput = document.activeElement;
   const typingNumber = activeInput?.classList?.contains("ov-num-input");
+  const visible = visibleControlsFor(trainerId, shortcuts);
   const sig = JSON.stringify([
     collapsed,
     trainerId,
@@ -521,7 +532,10 @@ function render(force = false) {
     filterMode,
     searchQuery,
     kbIndex,
-    shortcuts,
+    controlsUnavailable,
+    shortcuts.length,
+    activeCount,
+    visible,
     [...(pinnedControls.get(trainerId) || [])],
     prefs?.hotkeyBindings?.[trainerId] || [],
     session ? null : filesByGame,
@@ -559,14 +573,15 @@ function render(force = false) {
 
   const presetCfg = trainerPresets.get(trainerId);
   const presetItems = presetCfg?.items || [];
-  $("ov-presets").hidden = !connected || !presetItems.length;
-  if (connected && presetItems.length) {
+  $("ov-presets").hidden = !presetItems.length;
+  if (presetItems.length) {
     $("ov-presets").replaceChildren(
       h("span", { style: "font-size:10.5px;color:var(--ov-muted);flex-shrink:0" }, "预设："),
       ...presetItems.map((p) =>
         h("button", {
           type: "button",
           class: "ov-preset-chip",
+          disabled: !connected,
           onclick: () => void applyPreset(trainerId, p)
         }, "⚡ " + p.name)
       )
@@ -584,16 +599,13 @@ function render(force = false) {
         onclick: () => void invoke("restart_elevated")
       }, "提权重启")));
   }
-  if (!connected) {
+  if (session.gameConnection === "waitingForGame") {
     const exeName = prefs?.gameExecutables?.[trainerId];
-    children.push(h("div", "ov-banner",
-      h("span", null, connText + "（连接后开关自动解锁）"),
-      (exeName || gameLaunchAttempts.has(trainerId)) && session.gameConnection === "waitingForGame"
-        ? gameLaunchActions(trainerId, true)
-        : null));
+    if (exeName || gameLaunchAttempts.has(trainerId)) {
+      children.push(gameLaunchActions(trainerId, true));
+    }
   }
 
-  const visible = visibleControlsFor(trainerId, shortcuts);
   if (kbIndex >= visible.length) kbIndex = visible.length - 1;
   if (!shortcuts.length) {
     children.push(h("div", "ov-empty", h("span", null, session.ready ? "正在读取修改器控件…" : "正在等待修改器初始化…")));
@@ -636,6 +648,7 @@ async function readPanel(revision) {
     drafts.clear();
     kbIndex = -1;
     panelInfo = null;
+    controlsUnavailable = false;
     nativeControls = [];
     filterMode = "all";
     searchQuery = $("ov-search").value = "";
@@ -651,14 +664,12 @@ async function readPanel(revision) {
   if (next) {
     const [info, controls] = await Promise.all([
       panelInfo || invoke("trainer_panel", { id: next.id }).catch(() => null),
-      next.ready ? invoke("trainer_panel_controls", { id: next.id }).catch((error) => {
-        if (same && nativeControls.length) throw error;
-        return [];
-      }) : []
+      next.ready ? invoke("trainer_panel_controls", { id: next.id }).catch(() => null) : []
     ]);
     if (revision !== stateRevision || !canReadPanel()) return;
     panelInfo = info;
-    nativeControls = controls;
+    controlsUnavailable = controls === null || (!controls.length && nativeControls.length > 0);
+    if (!controlsUnavailable) nativeControls = controls;
   } else if (!libraryReadAt || Date.now() - libraryReadAt > 30000) {
     const files = await invoke("local_library");
     if (revision !== stateRevision || !canReadPanel()) return;
@@ -666,7 +677,8 @@ async function readPanel(revision) {
     libraryReadAt = Date.now();
   }
   render();
-  $("ov-body").inert = $("ov-presets").inert = false;
+  $("ov-presets").inert = controlsUnavailable;
+  $("ov-body").inert = false;
 }
 
 function refreshState() {
@@ -682,7 +694,14 @@ function refreshState() {
       try {
         await readPanel(stateRevision);
       } catch (error) {
-        if (canReadPanel()) flashHint(String(error), "err");
+        if (canReadPanel()) {
+          if (activeSession) {
+            controlsUnavailable = true;
+            render(true);
+          } else {
+            flashHint(String(error), "err");
+          }
+        }
       }
     } while (refreshAgain && canReadPanel());
   })().finally(() => {
@@ -770,19 +789,24 @@ async function changeShape(compact, restoreFocus = false, manual = true) {
 
 function fitOverlay() {
   if (!canReadPanel() || closing || !$("ov-list").childElementCount) return;
+  // Measure natural content independently of the native window's rounded height.
   const pod = $("ov-pod");
-  const body = $("ov-body");
-  // offsetHeight uses layout pixels, independent of the reveal transform.
-  const chrome = pod.offsetHeight - body.clientHeight;
-  const padding = getComputedStyle(body);
-  const height = Math.min(512, Math.ceil(chrome + $("ov-list").offsetHeight +
-    parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom) + 4));
+  const verticalEdges = (element) => {
+    const style = getComputedStyle(element);
+    return ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"]
+      .reduce((total, prop) => total + parseFloat(style[prop]), 0);
+  };
+  const chrome = [...pod.children].filter(el => el !== $("ov-body") && !el.hidden)
+    .reduce((total, el) => total + parseFloat(getComputedStyle(el).height), 0);
+  const height = Math.min(512, Math.ceil(chrome + verticalEdges($("ov-root")) +
+    verticalEdges(pod) + verticalEdges($("ov-body")) + parseFloat(getComputedStyle($("ov-list")).height)));
   if (height === lastHeight) return;
   lastHeight = height;
   void invoke("fit_overlay_content", { height }).catch(() => { lastHeight = 0; });
 }
 const sizeObserver = new ResizeObserver(fitOverlay);
-for (const element of [$("ov-list"), $("ov-toolbar"), $("ov-presets"), $("ov-pod")]) {
+for (const element of [$("ov-list"), ...$("ov-pod").children]) {
+  if (element === $("ov-body")) continue;
   sizeObserver.observe(element);
 }
 
@@ -912,6 +936,7 @@ syncChannel?.addEventListener("message", ({ data }) => {
   await tauriEvent.listen("overlay:session-ended", () => {
     stateRevision++;
     if (activeSession) clearGameLaunch(activeSession.id);
+    controlsUnavailable = false;
     activeSession = panelInfo = null;
     nativeControls = [];
     drafts.clear();

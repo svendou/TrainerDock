@@ -110,6 +110,17 @@ pub(super) fn game_process_id(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<P
 }
 
 fn rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
+    // Only repeat discovery. A click or a value write must never be replayed.
+    match read_rows(hwnd, pid) {
+        Ok(rows) if !rows.is_empty() => Ok(rows),
+        _ => {
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            read_rows(hwnd, pid)
+        }
+    }
+}
+
+fn read_rows(hwnd: *mut std::ffi::c_void, pid: u32) -> Result<Vec<Row>> {
     unsafe {
         let Some((automation, root)) = automation_for_process(hwnd, pid)? else {
             return Ok(Vec::new());
