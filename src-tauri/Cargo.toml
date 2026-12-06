@@ -1,6 +1,6 @@
 [package]
 name = "trainerdock"
-version = "0.3.11"
+version = "0.3.12"
 description = "FLiNG trainer download manager"
 edition = "2021"
 

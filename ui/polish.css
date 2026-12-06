@@ -142,7 +142,6 @@ html, body { font-size: 13.5px; font-feature-settings: "tnum" 1; }
 .app-shell { --sidebar-width: clamp(184px, calc(47px + 12.85vw), 264px); }
 .app-shell.sidebar-collapsed { --sidebar-width: 72px; }
 .sidebar { width: var(--sidebar-width); padding: 5px 10px 12px; gap: 2px; }
-.sidebar .sidebar-about { margin-top: auto; flex-shrink: 0; }
 .window-header {
   display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   flex: none; border-bottom: 1px solid var(--border); background: var(--bg-sidebar);
@@ -1549,9 +1548,6 @@ body.theme-light .catalog-spotlight-glow { opacity: 0.1; }
 .sidebar-live-pod {
   margin-top: auto;
   padding-top: 8px;
-}
-.sidebar-live-pod + .sidebar-about {
-  margin-top: 4px;
 }
 .sidebar-live-btn {
   width: 100%;

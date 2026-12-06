@@ -38,6 +38,7 @@ async function checkTrainer(context, row) {
   const legacy = row.enabled === undefined;
   const numeric = row.value != null;
   const switching = typeof row.checked === "boolean";
+  let running = !legacy;
   const requests = [];
   let reply;
   await context.route("**/*", async route => {
@@ -49,7 +50,7 @@ async function checkTrainer(context, row) {
   await context.exposeBinding("fixtureInvoke", async (_, cmd, args) => {
     switch (cmd) {
       case "get_settings": return { version: "test-client", options: { overlayEnabled: true }, gameExecutables: { 42: "game.exe" } };
-      case "active_panel_session": return session;
+      case "active_panel_session": return running ? session : null;
       case "trainer_panel": return { session, hostElevated: true, numLock: true };
       case "trainer_panel_controls": return legacy ? [] : [row];
       case "details": return { trainer, options: [], history: [] };
@@ -77,6 +78,31 @@ async function checkTrainer(context, row) {
   const overlay = await context.newPage();
   const game = await context.newPage();
   await Promise.all([main.goto(origin + "/index.html"), overlay.goto(origin + "/overlay.html")]);
+  if (legacy) {
+    const about = main.locator("#btn-about");
+    const card = main.locator("#sidebar-live-pod");
+    await main.setViewportSize({ width: 1024, height: 640 });
+    for (const collapsed of [false, true]) {
+      if (collapsed) await main.locator("#btn-collapse").click();
+      await card.waitFor({ state: "hidden" });
+      const idle = await about.boundingBox();
+      const settings = await main.locator('[data-tab="settings"]').boundingBox();
+      assert.ok(idle.y >= settings.y + settings.height && idle.y - settings.y - settings.height <= 4);
+      running = true;
+      await main.evaluate(() => refreshActiveSession());
+      await card.waitFor();
+      assert.deepEqual(await about.boundingBox(), idle);
+      assert.ok((await card.boundingBox()).y > idle.y + idle.height);
+      running = false;
+      await main.evaluate(() => refreshActiveSession());
+      await card.waitFor({ state: "hidden" });
+      assert.deepEqual(await about.boundingBox(), idle);
+    }
+    await about.click();
+    await main.getByRole("button", { name: "反馈问题" }).waitFor();
+    await main.evaluate(() => closeModal());
+    running = true;
+  }
   await main.evaluate(trainer => openDetails(trainer, null, "panel"), trainer);
   const mainButton = main.locator(".trainer-shortcuts [data-switch-operation]");
   const overlayButton = overlay.locator(".ov-row [data-switch-operation]");
