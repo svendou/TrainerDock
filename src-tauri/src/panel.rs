@@ -325,6 +325,7 @@ const WUKONG_SHORTCUTS: [ProfileShortcut; 10] = [
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    instance_id: u32,
     root_id: String,
     key: String,
     ready: bool,
@@ -1087,6 +1088,7 @@ mod windows {
                 return Ok(None);
             };
             Ok(Some(Session {
+                instance_id: summary.instance_id,
                 root_id: summary.root_id,
                 key: summary.key,
                 ready: summary.ready,
@@ -1143,11 +1145,14 @@ mod windows {
             label: &str,
             checked: Option<bool>,
             value: Option<&str>,
+            instance_id: Option<u32>,
         ) -> Result<ControlResult, String> {
             let active = self.active()?;
             let process = active
                 .as_ref()
-                .filter(|process| process.id == id)
+                .filter(|process| {
+                    process.id == id && instance_id.is_none_or(|pid| pid == process.pid)
+                })
                 .ok_or("修改器已退出。")?;
             let hwnd = process.windows().main;
             if hwnd.is_null() {
@@ -1165,7 +1170,36 @@ mod windows {
                     process.send_panel_key(host, store, chord, Some(button))
                 }
             });
-            controls::apply(hwnd, process.pid, key, label, checked, value, shortcut)
+            let result = controls::apply(hwnd, process.pid, key, label, checked, value, shortcut)?;
+            let pid = process.pid;
+            drop(active);
+            if !result.pending || instance_id.is_none() {
+                return Ok(result);
+            }
+            // A delayed state read must never resend the shortcut or attach to a new trainer.
+            let deadline = std::time::Instant::now() + Duration::from_secs(8);
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(650));
+                let active = self.active()?;
+                let process = active
+                    .as_ref()
+                    .filter(|p| p.pid == pid && p.id == id)
+                    .ok_or("修改器已退出。")?;
+                let hwnd = process.windows().main;
+                if !hwnd.is_null()
+                    && controls::read(hwnd, pid).is_ok_and(|rows| {
+                        rows.iter()
+                            .any(|r| r.key == key && r.label == label && r.checked == checked)
+                    })
+                {
+                    return Ok(ControlResult {
+                        pending: false,
+                        checked,
+                        ..result
+                    });
+                }
+            }
+            Ok(result)
         }
 
         pub fn trigger_bound_control(

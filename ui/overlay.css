@@ -71,6 +71,9 @@ button:disabled {
 }
 
 .ov-root {
+  position: relative;
+  --orb-x: 0px;
+  --orb-y: 0px;
   width: 100%;
   height: 100%;
   padding: 2px;
@@ -78,8 +81,12 @@ button:disabled {
 
 /* The native window shrinks to the same 48px square as this target. */
 .ov-orb {
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  top: calc(2px + var(--orb-y));
+  left: calc(2px + var(--orb-x));
+  width: 44px;
+  height: 44px;
+  transition: opacity 110ms ease-out;
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -327,6 +334,9 @@ button:disabled {
   min-height: 0;
   overflow-y: auto;
   padding: 6px 8px;
+}
+
+.ov-list {
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -645,10 +655,36 @@ button:disabled {
   border-color: transparent;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .ov-pod:not([hidden]) { animation: ov-reveal 120ms ease-out; }
-  @keyframes ov-reveal { from { opacity: 0.75; } to { opacity: 1; } }
+/* Keep the pointer target stationary while its two surfaces crossfade. */
+.ov-root.is-expanded .ov-orb { opacity: 0; pointer-events: none; }
+.ov-pod {
+  opacity: 0;
+  transform: scale(.84);
+  transform-origin: calc(var(--orb-x) + 22px) calc(var(--orb-y) + 22px);
+  transition: transform 145ms cubic-bezier(.4, 0, .7, .4), opacity 145ms ease-in;
+}
+.ov-root.is-expanded .ov-pod {
+  opacity: 1;
+  transform: none;
+  transition: transform 185ms cubic-bezier(.16, 1, .3, 1), opacity 135ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ov-root .ov-pod, .ov-root.is-expanded .ov-pod { transform: none; transition: opacity 65ms linear; }
+  .ov-root .ov-orb { transition: opacity 65ms linear; }
 }
 
 .game-launch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .game-launch-error { flex: 1 0 100%; max-width: 42ch; overflow-wrap: anywhere; }
+
+.ov-switch[aria-busy="true"]::after {
+  content: "···";
+  width: 100%;
+  height: auto;
+  inset: 0;
+  transform: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ov-text);
+  font-weight: 700;
+  line-height: 15px;
+}

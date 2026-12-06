@@ -15,7 +15,14 @@ const trainerPresets = new Map();
 const recentPlayed = new Map();
 const drafts = new Map();
 const pendingFields = new Set();
-const switchConfirmations = new Map();
+const switchFeedback = createSwitchFeedback(syncChannel, ({ id, instanceId, field, checked }) => {
+  if (activeSession?.id !== id || activeSession.instanceId !== instanceId) return;
+  const row = nativeControls.find((item) => JSON.stringify([item.key, item.label]) === field);
+  if (row && row.checked !== checked) {
+    row.checked = checked;
+    render();
+  }
+});
 
 let prefs = null;
 let filesByGame = {};
@@ -32,7 +39,11 @@ let searchQuery = "";
 let kbIndex = -1;
 let hoverTimer = null;
 let leaveTimer = null;
-let changingShape = false;
+let closeRequest = 0;
+let closing = false;
+let manualClose = false;
+let nativeShape = null;
+let lastHeight = 0;
 let hoverBlockedUntil = 0;
 let refreshPromise = null;
 let refreshAgain = false;
@@ -134,7 +145,6 @@ function formatOverlayShortcut(raw) {
 }
 
 function defaultHintText() {
-  if (switchConfirmations.size) return "正在确认开关状态…";
   return "按 " + formatOverlayShortcut(prefs?.options?.overlayShortcut) + " 呼出或收起回游戏";
 }
 
@@ -211,55 +221,32 @@ async function ensureTranslations(trainerId, items) {
   } catch {}
 }
 
-// A slow trainer can report its new switch state on a later panel poll.
-function waitForSwitch(field, checked) {
-  return new Promise((resolve) => {
-    const finish = (confirmed) => {
-      clearTimeout(timer);
-      switchConfirmations.delete(field);
-      resolve(confirmed);
-    };
-    const timer = setTimeout(() => finish(false), 8000);
-    switchConfirmations.set(field, { checked, finish });
-    void refreshState();
-  });
-}
-
-function cancelSwitchConfirmations() {
-  for (const item of switchConfirmations.values()) item.finish(false);
-}
-
 async function applyControl(trainerId, item, changes) {
   const field = JSON.stringify([item.key, item.label]);
-  if (pendingFields.has(field) || activeSession?.id !== trainerId) return;
+  if (activeSession?.id !== trainerId) return;
   const instance = activeSession.instanceId;
   const sameSession = () => activeSession?.id === trainerId && activeSession.instanceId === instance;
-  pendingFields.add(field);
-  if (typeof changes.checked === "boolean") {
-    flashHint("正在确认开关状态…", "neutral");
-    lastRenderSig = "";
-    render();
-  }
+  const pendingKey = JSON.stringify([instance, field]);
+  if (pendingFields.has(pendingKey) || switchFeedback.busy(trainerId, instance, field)) return;
+  pendingFields.add(pendingKey);
   clearTimeout(leaveTimer);
   try {
     if (item.enabled !== undefined) {
-      const res = await invoke("apply_trainer_panel_control", {
+      const send = () => invoke("apply_trainer_panel_control", {
+        instanceId: instance,
         id: trainerId,
         key: item.key,
         label: item.label,
         followUp: typeof changes.checked === "boolean",
         ...changes
       });
-      if (!sameSession()) return;
+      const res = typeof changes.checked === "boolean"
+        ? await switchFeedback.apply(trainerId, instance, field, send) : await send();
+      if (!res || !sameSession()) return;
       if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
       if (res?.pending) {
-        const confirmed = await waitForSwitch(field, changes.checked);
-        if (!sameSession()) return;
-        if (!confirmed) {
-          flashHint("开关状态仍未确认，可查看原窗口。", "neutral");
-          return;
-        }
-        res.checked = changes.checked;
+        flashHint("开关状态仍未确认，可查看原窗口。", "neutral");
+        return;
       }
       if (typeof res?.checked === "boolean") {
         const target = nativeControls.find((c) => c.key === item.key && c.label === item.label);
@@ -276,7 +263,7 @@ async function applyControl(trainerId, item, changes) {
   } catch (err) {
     if (sameSession()) flashHint(String(err), "err");
   } finally {
-    pendingFields.delete(field);
+    pendingFields.delete(pendingKey);
     scheduleCollapse();
     lastRenderSig = "";
     render();
@@ -345,7 +332,7 @@ function renderControlRow(trainerId, item, idx, connected) {
   const keyText = customShortcut ? "⚡ " + customShortcut : (item.key || "");
   const isNative = item.enabled !== undefined;
   const isSwitch = isNative && item.checked !== null;
-  const disabled = !connected || (isNative && !item.enabled) || pendingFields.has(field);
+  const disabled = !connected || (isNative && !item.enabled) || pendingFields.has(JSON.stringify([activeSession.instanceId, field]));
 
   const starBtn = h("button", {
     type: "button",
@@ -383,6 +370,7 @@ function renderControlRow(trainerId, item, idx, connected) {
         void applyControl(trainerId, item, changes);
       }
     });
+    switchFeedback.bind(sw, trainerId, activeSession.instanceId, field);
     primaryTrigger = sw;
     rightNodes.push(sw);
   } else if (!isNative || item.value === null) {
@@ -465,7 +453,7 @@ function renderIdleBody() {
     .sort((a, b) => b.recent - a.recent)
     .slice(0, 6);
 
-  const body = $("ov-body");
+  const body = $("ov-list");
   if (!exeCandidates.length) {
     body.replaceChildren(
       h("div", "ov-empty",
@@ -626,7 +614,7 @@ function render(force = false) {
   }
 
   const scroll = body.scrollTop;
-  body.replaceChildren(...children);
+  $("ov-list").replaceChildren(...children);
   body.scrollTop = scroll;
 }
 
@@ -656,7 +644,6 @@ async function readPanel(revision) {
   const changedSession = !same && Boolean(activeSession || next);
   activeSession = next;
   if (changedSession) {
-    cancelSwitchConfirmations();
     lastRenderSig = "";
     render(true);
   }
@@ -672,10 +659,6 @@ async function readPanel(revision) {
     if (revision !== stateRevision || !canReadPanel()) return;
     panelInfo = info;
     nativeControls = controls;
-    for (const item of controls) {
-      const pending = switchConfirmations.get(JSON.stringify([item.key, item.label]));
-      if (pending && item.checked === pending.checked) pending.finish(true);
-    }
   } else if (!libraryReadAt || Date.now() - libraryReadAt > 30000) {
     const files = await invoke("local_library");
     if (revision !== stateRevision || !canReadPanel()) return;
@@ -714,8 +697,21 @@ function syncVisibility() {
   clearTimeout(pollTimer);
   clearTimeout(hoverTimer);
   clearTimeout(leaveTimer);
-  $("ov-orb").hidden = !collapsed;
-  $("ov-pod").hidden = collapsed;
+  const root = $("ov-root");
+  const pod = $("ov-pod");
+  const expanded = overlayVisible && !collapsed;
+  if (!expanded) {
+    closeRequest++;
+    closing = false;
+    root.classList.remove("is-expanded");
+    pod.hidden = true;
+  } else if (pod.hidden) {
+    pod.hidden = false;
+    // Commit the resting style once so the first expanded frame can transition.
+    void pod.offsetWidth;
+    root.classList.add("is-expanded");
+  }
+  $("ov-orb").inert = expanded;
   // Keep the last rendered list and scroll position while verifying the session.
   $("ov-body").inert = $("ov-presets").inert = true;
   if (!canReadPanel()) return;
@@ -728,23 +724,66 @@ function syncVisibility() {
 }
 
 function acceptStatus(status) {
-  if (!status || (overlayVisible === status.visible && collapsed === status.collapsed)) return;
+  if (!status) return;
+  const [x, y] = status.collapsed ? [0, 0] : status.orbOffset || [0, 0];
+  $("ov-root").style.setProperty("--orb-x", x + "px");
+  $("ov-root").style.setProperty("--orb-y", y + "px");
+  if (overlayVisible === status.visible && collapsed === status.collapsed) return;
   overlayVisible = status.visible;
   collapsed = status.collapsed;
   syncVisibility();
 }
 
-async function changeShape(compact, restoreFocus = false) {
-  if (changingShape || !overlayVisible || collapsed === compact) return;
-  changingShape = true;
-  if (compact) hoverBlockedUntil = performance.now() + 350;
+async function changeShape(compact, restoreFocus = false, manual = true) {
+  if (!overlayVisible) return;
+  if (!compact && closing) {
+    closeRequest++;
+    closing = false;
+    $("ov-root").classList.add("is-expanded");
+    if (nativeShape) await nativeShape;
+  }
+  if (compact === collapsed || nativeShape || closing || !overlayVisible) return;
+  if (compact) {
+    const request = ++closeRequest;
+    closing = true;
+    manualClose = manual;
+    $("ov-root").classList.remove("is-expanded");
+    // Flush the transition before collecting its completion promises.
+    const pod = $("ov-pod");
+    void getComputedStyle(pod).opacity;
+    await Promise.allSettled(pod.getAnimations().map((a) => a.finished));
+    if (request !== closeRequest || !overlayVisible) return;
+    if (manual) hoverBlockedUntil = performance.now() + 350;
+  }
   try {
-    await invoke("set_overlay_collapsed", { collapsed: compact, restoreFocus });
+    nativeShape = invoke("set_overlay_collapsed", { collapsed: compact, restoreFocus }).then(acceptStatus);
+    await nativeShape;
   } catch (error) {
+    $("ov-root").classList.toggle("is-expanded", !collapsed);
     flashHint(String(error), "err");
   } finally {
-    changingShape = false;
+    nativeShape = null;
+    closing = false;
+    if (!compact && !$("ov-root").matches(":hover")) scheduleCollapse();
   }
+}
+
+function fitOverlay() {
+  if (!canReadPanel() || closing || !$("ov-list").childElementCount) return;
+  const pod = $("ov-pod");
+  const body = $("ov-body");
+  // offsetHeight uses layout pixels, independent of the reveal transform.
+  const chrome = pod.offsetHeight - body.clientHeight;
+  const padding = getComputedStyle(body);
+  const height = Math.min(512, Math.ceil(chrome + $("ov-list").offsetHeight +
+    parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom) + 4));
+  if (height === lastHeight) return;
+  lastHeight = height;
+  void invoke("fit_overlay_content", { height }).catch(() => { lastHeight = 0; });
+}
+const sizeObserver = new ResizeObserver(fitOverlay);
+for (const element of [$("ov-list"), $("ov-toolbar"), $("ov-presets"), $("ov-pod")]) {
+  sizeObserver.observe(element);
 }
 
 function scheduleCollapse() {
@@ -754,19 +793,22 @@ function scheduleCollapse() {
     if (pinnedOpen || !canReadPanel() || $("ov-root").matches(":hover") ||
         pendingFields.size || presetBusy || gameLaunchAttempts.get(activeSession?.id)?.busy ||
         (document.hasFocus() && document.activeElement?.tagName === "INPUT")) return;
-    void changeShape(true, document.hasFocus());
-  }, 420);
+    void changeShape(true, document.hasFocus(), false);
+  }, 340);
 }
 
 const orb = $("ov-orb");
 orb.addEventListener("pointerenter", () => {
   clearTimeout(hoverTimer);
-  if (performance.now() >= hoverBlockedUntil) hoverTimer = setTimeout(() => void changeShape(false), 130);
+  if (performance.now() >= hoverBlockedUntil) hoverTimer = setTimeout(() => void changeShape(false), 85);
 });
 orb.addEventListener("pointerleave", () => clearTimeout(hoverTimer));
 orb.addEventListener("click", () => void changeShape(false));
 
-$("ov-root").addEventListener("pointerenter", () => clearTimeout(leaveTimer));
+$("ov-root").addEventListener("pointerenter", () => {
+  clearTimeout(leaveTimer);
+  if (closing && !manualClose) void changeShape(false);
+});
 $("ov-root").addEventListener("pointerleave", scheduleCollapse);
 document.addEventListener("focusout", scheduleCollapse);
 window.addEventListener("blur", scheduleCollapse);
@@ -859,16 +901,18 @@ window.addEventListener("storage", (event) => {
 });
 
 syncChannel?.addEventListener("message", ({ data }) => {
-  sharedDataChanged(data?.type === "panel-changed" || data?.type === "settings-changed");
+  if (data?.type === "switch-feedback") return;
+  if (data?.type === "panel-changed") { void refreshState(); return; }
+  sharedDataChanged(data?.type === "settings-changed");
 });
 
 (async function init() {
+  await tauriEvent.listen("overlay:collapse", ({ payload }) => void changeShape(true, payload));
   await tauriEvent.listen("overlay:state", ({ payload }) => acceptStatus(payload));
   await tauriEvent.listen("overlay:session-ended", () => {
     stateRevision++;
     if (activeSession) clearGameLaunch(activeSession.id);
     activeSession = panelInfo = null;
-    cancelSwitchConfirmations();
     nativeControls = [];
     drafts.clear();
     filterMode = "all";
@@ -879,7 +923,7 @@ syncChannel?.addEventListener("message", ({ data }) => {
     $("ov-head-title").textContent = "悬浮控制面板";
     $("ov-head-sub").textContent = "未启动修改器";
     $("ov-head-dot").className = "ov-dot";
-    $("ov-body").replaceChildren();
+    $("ov-list").replaceChildren();
     libraryReadAt = 0;
     lastRenderSig = "";
     void refreshState();

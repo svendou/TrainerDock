@@ -1710,3 +1710,13 @@ body.theme-light .catalog-spotlight-glow { opacity: 0.1; }
 .game-launch-error { flex: 1 0 100%; max-width: 42ch; overflow-wrap: anywhere; }
 
 .overlay-entry.overlay-visible, #btn-overlay.overlay-visible { color: var(--accent); border-color: var(--accent); }
+
+.trainer-switch[aria-busy="true"] .trainer-switch-track::after {
+  content: "···";
+  width: 100%;
+  height: auto;
+  background: none !important;
+  color: var(--text-primary);
+  text-align: center;
+  line-height: 1;
+}

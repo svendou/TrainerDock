@@ -11,6 +11,7 @@ pub const OVERLAY_LABEL: &str = "overlay";
 pub struct OverlayStatus {
     pub visible: bool,
     pub collapsed: bool,
+    pub orb_offset: (f64, f64),
 }
 
 #[cfg(windows)]
@@ -29,7 +30,7 @@ mod imp {
     use super::{OverlayStatus, OVERLAY_LABEL};
 
     const EXPANDED_WIDTH: f64 = 344.0;
-    const EXPANDED_HEIGHT: f64 = 512.0;
+    const MAX_HEIGHT: u32 = 512;
     const ORB_SIZE: f64 = 48.0;
 
     #[derive(Default)]
@@ -38,6 +39,7 @@ mod imp {
         collapsed: bool,
         auto_presented: bool,
         positioned: bool,
+        content_height: Option<u32>,
         // Position of the orb within the expanded panel in logical pixels.
         orb_offset: (f64, f64),
     }
@@ -77,13 +79,17 @@ mod imp {
             .get_webview_window(OVERLAY_LABEL)
             .and_then(|w| w.is_visible().ok())
             .unwrap_or(false);
-        let collapsed = app
+        let (collapsed, orb_offset) = app
             .state::<OverlayState>()
             .0
             .lock()
-            .map(|g| g.collapsed)
-            .unwrap_or(false);
-        OverlayStatus { visible, collapsed }
+            .map(|g| (g.collapsed, g.orb_offset))
+            .unwrap_or_default();
+        OverlayStatus {
+            visible,
+            collapsed,
+            orb_offset,
+        }
     }
 
     pub fn present(
@@ -115,8 +121,6 @@ mod imp {
         let px = |dip: f64| (dip * scale).round() as i32;
         let width =
             px(if collapsed { ORB_SIZE } else { EXPANDED_WIDTH }).min(work.size.width as i32);
-        let height =
-            px(if collapsed { ORB_SIZE } else { EXPANDED_HEIGHT }).min(work.size.height as i32);
         let origin = work.position;
         let right = origin.x + work.size.width as i32;
         let bottom = origin.y + work.size.height as i32;
@@ -124,9 +128,15 @@ mod imp {
         let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
         let visible = unsafe { IsWindowVisible(hwnd) } != 0;
         // Window queries can dispatch to the UI thread. Never hold the state lock across them.
-        let (x, y) = {
+        let (x, y, height, orb_offset) = {
             let state = app.state::<OverlayState>();
             let mut inner = state.0.lock().map_err(|_| "悬浮窗状态暂时不可用。")?;
+            let height = px(if collapsed {
+                ORB_SIZE
+            } else {
+                f64::from(inner.content_height.unwrap_or(MAX_HEIGHT))
+            })
+            .min(work.size.height as i32);
             if let Some(hwnd) = ext_fg {
                 inner.last_external_hwnd = Some(hwnd);
             }
@@ -146,7 +156,7 @@ mod imp {
             let (left, top) = if collapsed {
                 (orb_x, orb_y)
             } else if inner.positioned && !inner.collapsed {
-                (pos.x, pos.y)
+                (pos.x, orb_y)
             } else {
                 (orb_x + px(ORB_SIZE) - width, orb_y)
             };
@@ -157,7 +167,7 @@ mod imp {
             }
             inner.positioned = true;
             inner.collapsed = collapsed;
-            (x, y)
+            (x, y, height, inner.orb_offset)
         };
         let flags = if focus { 0 } else { SWP_NOACTIVATE };
         if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, flags) } == 0 {
@@ -175,6 +185,7 @@ mod imp {
         let out = OverlayStatus {
             visible: true,
             collapsed,
+            orb_offset,
         };
         let _ = app.emit("overlay:state", out);
         Ok(out)
@@ -193,7 +204,7 @@ mod imp {
         }
         let out = OverlayStatus {
             visible: false,
-            collapsed: false,
+            ..Default::default()
         };
         let _ = app.emit("overlay:state", out);
         out
@@ -206,7 +217,9 @@ mod imp {
         } else if cur.collapsed {
             present(app, false, focus, false)
         } else {
-            set_collapsed(app, true, focus)
+            app.emit_to(OVERLAY_LABEL, "overlay:collapse", focus)
+                .map_err(|e| e.to_string())?;
+            Ok(cur)
         }
     }
 
@@ -231,6 +244,23 @@ mod imp {
             restore_hwnd(target_hwnd);
         }
         Ok(res)
+    }
+
+    pub fn fit_content(app: &AppHandle, height: u32) -> Result<(), String> {
+        let cur = status(app);
+        if !cur.visible || cur.collapsed {
+            return Ok(());
+        }
+        let height = height.clamp(ORB_SIZE as u32, MAX_HEIGHT);
+        {
+            let state = app.state::<OverlayState>();
+            let mut inner = state.0.lock().map_err(|_| "悬浮窗状态暂时不可用。")?;
+            if inner.content_height == Some(height) {
+                return Ok(());
+            }
+            inner.content_height = Some(height);
+        }
+        present(app, false, false, false).map(|_| ())
     }
 
     pub fn auto_present_on_connect(app: &AppHandle) {
@@ -317,6 +347,12 @@ pub fn show_overlay(
 #[tauri::command]
 pub fn hide_overlay(app: AppHandle, restore_focus: Option<bool>) -> OverlayStatus {
     imp::dismiss(&app, restore_focus.unwrap_or(true))
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn fit_overlay_content(app: AppHandle, height: u32) -> Result<(), String> {
+    imp::fit_content(&app, height)
 }
 
 #[tauri::command]

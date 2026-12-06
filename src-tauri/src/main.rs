@@ -758,6 +758,7 @@ async fn apply_trainer_panel_control(
     checked: Option<bool>,
     value: Option<String>,
     follow_up: Option<bool>,
+    instance_id: Option<u32>,
     window: tauri::WebviewWindow,
 ) -> Result<panel::ControlResult, String> {
     blocking(move || {
@@ -769,6 +770,7 @@ async fn apply_trainer_panel_control(
             &label,
             checked,
             value.as_deref(),
+            instance_id,
         )?;
         if result.pending && !follow_up.unwrap_or(false) {
             return Err("原修改器尚未确认开关，请查看原窗口。".into());
@@ -921,11 +923,8 @@ fn main() {
                 api.prevent_close();
                 #[cfg(windows)]
                 {
-                    let _ = overlay::set_overlay_collapsed(
-                        window.app_handle().clone(),
-                        true,
-                        Some(true),
-                    );
+                    use tauri::Emitter;
+                    let _ = window.emit("overlay:collapse", true);
                 }
             }
             _ => {}
@@ -963,6 +962,8 @@ fn main() {
             overlay::show_overlay,
             overlay::hide_overlay,
             overlay::set_overlay_collapsed,
+            #[cfg(windows)]
+            overlay::fit_overlay_content,
             overlay::open_main_from_overlay,
             set_window_appearance,
             trainer_panel,

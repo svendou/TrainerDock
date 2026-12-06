@@ -3,6 +3,14 @@
 const { invoke, Channel } = window.__TAURI__.core;
 const tauriEvent = window.__TAURI__.event;
 const syncChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("trainerdock.sync") : null;
+const switchFeedback = createSwitchFeedback(syncChannel, ({ id, instanceId, field, checked }) => {
+  if (selection?.trainer.id !== id || selection.panel?.session?.instanceId !== instanceId) return;
+  const row = selection.nativeControls?.find((item) => JSON.stringify([item.key, item.label]) === field);
+  if (row && row.checked !== checked) {
+    row.checked = checked;
+    if (selection.tab === "panel") renderDetails();
+  }
+});
 const $ = (id) => document.getElementById(id);
 
 const pages = {
@@ -2147,7 +2155,7 @@ async function readTrainerPanel(current) {
   if (selection !== current || panel === undefined) return;
   const previous = current.panel?.session;
   const next = panel?.session;
-  const sameSession = previous && next && previous.rootId === next.rootId && previous.key === next.key;
+  const sameSession = previous && next && previous.instanceId === next.instanceId && previous.rootId === next.rootId && previous.key === next.key;
   if ((next && next.gameConnection !== "waitingForGame") || (previous && !next)) clearGameLaunch(current.trainer.id);
   const nativeControls = current.tab === "panel" && next?.ready
     ? await invoke("trainer_panel_controls", { id: current.trainer.id }).catch(() => sameSession ? (current.nativeControls || []) : [])
@@ -2157,7 +2165,7 @@ async function readTrainerPanel(current) {
   current.nativeControls = nativeControls;
   if (current.panel && panel && previous?.ready === next?.ready &&
       previous?.gameConnection === next?.gameConnection && previous?.background === next?.background &&
-      previous?.rootId === next?.rootId && previous?.key === next?.key &&
+      previous?.instanceId === next?.instanceId && previous?.rootId === next?.rootId && previous?.key === next?.key &&
       current.panel.numLock === panel.numLock && current.panel.hostElevated === panel.hostElevated &&
       current.panel.antiCheat === panel.antiCheat && !controlsChanged) return;
   if (panel === current.panel && !controlsChanged) return;
@@ -2710,22 +2718,31 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
   const feedback = panelRowFeedback(current, field);
   const drafts = current.panelDrafts ??= new Map();
   const pending = current.panelControlsPending ??= new Set();
-  const disabled = !enabled || pending.has(field);
+  const id = current.trainer.id;
+  const instanceId = current.panel.session.instanceId;
+  const pendingKey = JSON.stringify([instanceId, field]);
+  const disabled = !enabled || pending.has(pendingKey);
   const isSwitch = checked !== null;
   const controls = h("div", "trainer-native-actions");
   const send = async (changes) => {
-    if (!enabled || pending.has(field)) return;
+    if (!enabled || pending.has(pendingKey) || switchFeedback.busy(id, instanceId, field)) return;
     let switchUpdated = false;
     const session = current.panel.session;
-    pending.add(field);
+    pending.add(pendingKey);
     for (const node of controls.querySelectorAll("button")) node.disabled = true;
     const keyButton = kbdNode.querySelector(".panel-key-action");
     if (keyButton) keyButton.disabled = true;
     try {
-      const result = await invokePanelAction("apply_trainer_panel_control", { id: current.trainer.id, key, label, ...changes });
+      const switching = typeof changes.checked === "boolean";
+      const apply = () => invokePanelAction("apply_trainer_panel_control", { id, instanceId, key, label, followUp: switching, ...changes });
+      const result = switching ? await switchFeedback.apply(id, instanceId, field, apply) : await apply();
       const active = current.panel?.session;
-      if (selection !== current || !active || active.rootId !== session.rootId || active.key !== session.key) return;
+      if (!result || selection !== current || !active || active.instanceId !== instanceId || active.rootId !== session.rootId || active.key !== session.key) return;
       if (changes.value !== undefined && drafts.get(field) === changes.value) drafts.delete(field);
+      if (result.pending) {
+        feedback.show("开关状态仍未确认，可查看原窗口。");
+        return;
+      }
       if (typeof result.checked === "boolean") {
         const row = current.nativeControls?.find((item) => item.key === key && item.label === label);
         if (row) {
@@ -2735,9 +2752,9 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
         feedback.clear();
       } else if (result.value !== null) feedback.clear();
     } catch (error) {
-      feedback.show(String(error), true);
+      if (current.panel?.session?.instanceId === instanceId) feedback.show(String(error), true);
     } finally {
-      pending.delete(field);
+      pending.delete(pendingKey);
       for (const node of controls.querySelectorAll("button")) node.disabled = !enabled;
       if (keyButton) keyButton.disabled = !enabled;
       if ((switchUpdated || !controls.isConnected) && selection === current) renderDetails();
@@ -2807,6 +2824,7 @@ function trainerNativeControl(current, { name, key, label, checked, enabled, val
     toggle.setAttribute("aria-checked", String(checked));
     toggle.setAttribute("aria-label", name);
     toggle.dataset.shortcut = field;
+    switchFeedback.bind(toggle, id, instanceId, field);
     toggle.disabled = disabled;
     controls.append(toggle);
     action = toggle;
