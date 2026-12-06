@@ -57,6 +57,59 @@ fn is_covered(directory: &Path, exclusions: &[String]) -> bool {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy)]
+pub enum WindowMaterial {
+    Mica { light: bool },
+    Acrylic,
+}
+
+#[cfg(windows)]
+pub fn set_window_material(
+    window: &tauri::WebviewWindow,
+    material: Option<WindowMaterial>,
+) -> bool {
+    use windows_sys::Win32::{
+        Graphics::Dwm::{
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
+            DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        },
+        UI::Controls::MARGINS,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    let backdrop = match material {
+        Some(WindowMaterial::Mica { .. }) => DWMSBT_MAINWINDOW,
+        Some(WindowMaterial::Acrylic) => DWMSBT_TRANSIENTWINDOW,
+        None => DWMSBT_NONE,
+    };
+    let set = |attribute: i32, value: i32| unsafe {
+        DwmSetWindowAttribute(hwnd.0, attribute as u32, (&value as *const i32).cast(), 4) >= 0
+    };
+    if !set(DWMWA_SYSTEMBACKDROP_TYPE, backdrop) {
+        return false;
+    }
+    if let Some(material) = material {
+        let dark = !matches!(material, WindowMaterial::Mica { light: true });
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
+    }
+
+    let inset = if material.is_some() { -1 } else { 0 };
+    let margins = MARGINS {
+        cxLeftWidth: inset,
+        cxRightWidth: inset,
+        cyTopHeight: inset,
+        cyBottomHeight: inset,
+    };
+    if unsafe { DwmExtendFrameIntoClientArea(hwnd.0, &margins) } < 0 {
+        set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
+        return false;
+    }
+    material.is_some()
+}
+
+#[cfg(windows)]
 pub fn set_caption_color(window: &tauri::WebviewWindow, rgb: Option<u32>) {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,

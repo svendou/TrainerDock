@@ -1,12 +1,12 @@
 :root {
-  --ov-bg: rgba(18, 20, 24, 0.92);
+  --ov-bg: #15171c;
   --ov-surface: rgba(30, 33, 40, 0.88);
   --ov-surface-hover: rgba(42, 46, 56, 0.95);
   --ov-input: rgba(14, 16, 20, 0.9);
   --ov-border: rgba(255, 255, 255, 0.12);
   --ov-border-strong: rgba(255, 255, 255, 0.22);
   --ov-text: #f3f4f6;
-  --ov-muted: #9ca3af;
+  --ov-muted: #b6bdc8;
   --ov-accent: #ededed;
   --ov-accent-ink: #141414;
   --ov-accent-soft: rgba(255, 255, 255, 0.14);
@@ -178,6 +178,9 @@ button:disabled {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.01));
   border-bottom: 1px solid var(--ov-border);
   cursor: grab;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
 }
 
 .ov-head-left {
@@ -716,3 +719,28 @@ button:disabled {
 }
 .panel-action-copy[hidden] { display: none; }
 .panel-action-copy:hover { color: var(--ov-text); background: var(--ov-surface-hover); }
+
+body.acrylic-panel .ov-pod { background: rgba(18, 20, 24, .84); }
+
+body.window-effects .ov-header {
+  background: radial-gradient(ellipse 72% 120% at 36% 0%, color-mix(in srgb, var(--ov-accent) 20%, transparent), transparent 95%);
+}
+
+.ov-cover-light {
+  position: absolute;
+  z-index: -1;
+  inset: -28px -16px 0;
+  width: calc(100% + 32px);
+  height: calc(100% + 28px);
+  object-fit: cover;
+  object-position: center 38%;
+  opacity: .45;
+  filter: blur(14px);
+  mask-image: linear-gradient(#000, transparent);
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  body .ov-pod { background: Canvas; color: CanvasText; }
+  .ov-cover-light { display: none; }
+}

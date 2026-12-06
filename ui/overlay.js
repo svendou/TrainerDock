@@ -25,6 +25,10 @@ const panelActions = createPanelFeedback(syncChannel, ({ id, instanceId, field, 
 });
 
 let prefs = null;
+const materialQueries = [matchMedia("(forced-colors: active)"), matchMedia("(prefers-reduced-transparency: reduce)")];
+let acrylicRequested = false;
+let materialRevision = 0;
+let coverLightUrl = null;
 let filesByGame = {};
 let activeSession = null;
 let panelInfo = null;
@@ -473,12 +477,54 @@ function renderIdleBody() {
   );
 }
 
+function updateCoverLight() {
+  const url = document.body.classList.contains("window-effects") && metadata.get(activeSession?.id)?.cover || null;
+  if (url === coverLightUrl) return;
+  coverLightUrl = url;
+  const light = $("ov-cover-light");
+  light.hidden = true;
+  light.removeAttribute("src");
+  if (!url) return;
+  void invoke("cover_image", { url }).then((src) => {
+    if (coverLightUrl === url && typeof src === "string" && src.startsWith("data:image/")) {
+      light.src = src;
+      light.hidden = false;
+    }
+  }).catch(() => {});
+}
+
+function syncMaterial() {
+  const effects = prefs?.options?.visualEffects !== false && !materialQueries.some(query => query.matches);
+  document.body.classList.toggle("window-effects", effects);
+  updateCoverLight();
+  const pod = $("ov-pod");
+  const expanded = overlayVisible && !collapsed && !closing && !document.hidden;
+  const enable = effects && expanded;
+  if (enable === acrylicRequested) return;
+  acrylicRequested = enable;
+  const revision = ++materialRevision;
+  if (!enable) {
+    document.body.classList.remove("acrylic-panel");
+    void invoke("set_overlay_acrylic", { enabled: false }).catch(() => {});
+    return;
+  }
+  // Keep the native backdrop out of the expand and collapse animation.
+  void Promise.allSettled(pod.getAnimations().map(animation => animation.finished)).then(async () => {
+    if (revision !== materialRevision) return;
+    const active = await invoke("set_overlay_acrylic", { enabled: true }).catch(() => false);
+    if (revision === materialRevision) document.body.classList.toggle("acrylic-panel", active === true);
+  });
+}
+
+for (const query of materialQueries) query.addEventListener("change", syncMaterial);
+
 function render(force = false) {
   if (!canReadPanel()) return;
   if (toastTimer === null) {
     $("ov-foot-hint").textContent = defaultHintText();
   }
 
+  updateCoverLight();
   const session = activeSession;
   const trainerId = session?.id || 0;
   const connected = session?.ready && session.gameConnection === "connected" && !controlsUnavailable;
@@ -631,6 +677,7 @@ async function readPanel(revision) {
   ]);
   if (revision !== stateRevision || !canReadPanel()) return;
   prefs = settings;
+  syncMaterial();
   const same = next && activeSession && next.id === activeSession.id &&
     next.instanceId === activeSession.instanceId && next.key === activeSession.key && next.rootId === activeSession.rootId;
   if (!same && (activeSession || next)) {
@@ -720,6 +767,7 @@ function syncVisibility() {
     void pod.offsetWidth;
     root.classList.add("is-expanded");
   }
+  syncMaterial();
   $("ov-orb").inert = expanded;
   // Keep the last rendered list and scroll position while verifying the session.
   $("ov-body").inert = $("ov-presets").inert = true;
@@ -749,6 +797,7 @@ async function changeShape(compact, restoreFocus = false, manual = true) {
     closeRequest++;
     closing = false;
     $("ov-root").classList.add("is-expanded");
+    syncMaterial();
     if (nativeShape) await nativeShape;
   }
   if (compact === collapsed || nativeShape || closing || !overlayVisible) return;
@@ -756,6 +805,7 @@ async function changeShape(compact, restoreFocus = false, manual = true) {
     const request = ++closeRequest;
     closing = true;
     manualClose = manual;
+    syncMaterial();
     $("ov-root").classList.remove("is-expanded");
     // Flush the transition before collecting its completion promises.
     const pod = $("ov-pod");
@@ -773,6 +823,7 @@ async function changeShape(compact, restoreFocus = false, manual = true) {
   } finally {
     nativeShape = null;
     closing = false;
+    syncMaterial();
     if (!compact && !$("ov-root").matches(":hover")) scheduleCollapse();
   }
 }
@@ -928,6 +979,7 @@ syncChannel?.addEventListener("message", ({ data }) => {
     if (activeSession) clearGameLaunch(activeSession.id);
     controlsUnavailable = false;
     activeSession = panelInfo = null;
+    updateCoverLight();
     nativeControls = [];
     drafts.clear();
     filterMode = "all";

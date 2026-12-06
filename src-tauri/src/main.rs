@@ -904,7 +904,12 @@ async fn defender_exclude(state: State<'_, Store>) -> Result<system::DefenderSta
 }
 
 #[tauri::command]
-fn set_window_appearance(window: tauri::WebviewWindow, light: bool, caption: Option<u32>) {
+fn set_window_appearance(
+    window: tauri::WebviewWindow,
+    light: bool,
+    caption: Option<u32>,
+    mica: bool,
+) -> bool {
     let theme = caption.map(|_| {
         if light {
             tauri::Theme::Light
@@ -914,7 +919,18 @@ fn set_window_appearance(window: tauri::WebviewWindow, light: bool, caption: Opt
     });
     let _ = window.set_theme(theme);
     #[cfg(windows)]
-    system::set_caption_color(&window, caption);
+    {
+        system::set_caption_color(&window, caption);
+        system::set_window_material(
+            &window,
+            mica.then_some(system::WindowMaterial::Mica { light }),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = mica;
+        false
+    }
 }
 
 fn main() {
@@ -986,6 +1002,8 @@ fn main() {
             #[cfg(windows)]
             overlay::fit_overlay_content,
             overlay::open_main_from_overlay,
+            #[cfg(windows)]
+            overlay::set_overlay_acrylic,
             set_window_appearance,
             trainer_panel,
             active_panel_session,

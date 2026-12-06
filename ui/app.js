@@ -1817,6 +1817,7 @@ function renderSecurity() {
 
 async function loadSettings() {
   prefs = await invoke("get_settings");
+  void applyTheme(document.body.classList.contains("theme-light"));
   syncOverlayEntries();
   updateChrome();
   if (view === "settings") render();
@@ -2000,6 +2001,12 @@ function renderSettings() {
     panel("sec-appearance", "外观与视觉", "sun",
       settingsRow("明暗模式", "切换深色沉浸界面或明亮日间界面。", themeSeg),
       settingsRow("主题点缀色", "自定义主按钮、导航指示条与焦点高亮色彩风格。", swatchRow),
+      settingsRow("窗口材质", "开启主窗口云母、悬浮窗毛玻璃与顶部柔光。",
+        toggle(options.visualEffects !== false, "启用窗口材质", async (value) => {
+          await saveOptions({ visualEffects: value });
+          await applyTheme(document.body.classList.contains("theme-light"));
+          syncChannel?.postMessage({ type: "settings-changed" });
+        })),
       settingsRow("关闭窗口时", "选择点击右上角关闭按钮时的默认动作。", selectControl(options.closeBehavior ?? "ask",
         [["ask", "每次询问"], ["minimize", "最小化到系统托盘"], ["exit", "退出程序"]],
         (value) => saveOptions({ closeBehavior: value }), "关闭窗口时"))),
@@ -2036,12 +2043,19 @@ function renderSettings() {
 }
 
 const forcedColors = matchMedia("(forced-colors: active)");
+const reducedTransparency = matchMedia("(prefers-reduced-transparency: reduce)");
+let appearanceRevision = 0;
 
-function applyTheme(light) {
+async function applyTheme(light) {
   document.body.classList.toggle("theme-light", light);
   const background = getComputedStyle(document.body).getPropertyValue("--bg-sidebar").trim();
   const caption = forcedColors.matches ? null : Number.parseInt(background.slice(1), 16);
-  return invoke("set_window_appearance", { light, caption }).catch(console.error);
+  const effects = prefs?.options?.visualEffects !== false && !forcedColors.matches && !reducedTransparency.matches;
+  const revision = ++appearanceRevision;
+  document.body.classList.toggle("window-effects", effects);
+  if (!effects) document.body.classList.remove("mica-chrome");
+  const mica = await invoke("set_window_appearance", { light, caption, mica: effects }).catch(() => false);
+  if (revision === appearanceRevision) document.body.classList.toggle("mica-chrome", mica === true);
 }
 
 function setTheme(light) {
@@ -3570,9 +3584,11 @@ try {
 syncSidebarButton($("app-shell").classList.contains("sidebar-collapsed"));
 applyAccent(currentAccent);
 void applyTheme(lightTheme);
-forcedColors.addEventListener("change", () => {
-  void applyTheme(document.body.classList.contains("theme-light"));
-});
+for (const preference of [forcedColors, reducedTransparency]) {
+  preference.addEventListener("change", () => {
+    void applyTheme(document.body.classList.contains("theme-light"));
+  });
+}
 
 void (async () => {
   await loadSettings().catch((error) => notify(String(error), "error"));

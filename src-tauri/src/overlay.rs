@@ -539,6 +539,22 @@ pub fn set_overlay_collapsed(
     imp::set_collapsed(&app, collapsed, restore_focus.unwrap_or(true))
 }
 
+#[cfg(windows)]
+#[tauri::command]
+pub fn set_overlay_acrylic(window: tauri::WebviewWindow, enabled: bool) -> bool {
+    use crate::system::{set_window_material, WindowMaterial};
+    use tauri::Manager;
+
+    if window.label() != OVERLAY_LABEL {
+        return false;
+    }
+    let state = imp::status(window.app_handle());
+    set_window_material(
+        &window,
+        (enabled && state.visible && !state.collapsed).then_some(WindowMaterial::Acrylic),
+    )
+}
+
 #[tauri::command]
 pub fn open_main_from_overlay(app: AppHandle, trainer_id: Option<u64>) -> Result<(), String> {
     use tauri::{Emitter, Manager};

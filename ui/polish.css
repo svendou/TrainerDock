@@ -1742,3 +1742,19 @@ body.theme-light .catalog-spotlight-glow { opacity: 0.1; }
   white-space: nowrap;
 }
 .panel-action-copy:hover { color: var(--text-primary); background: var(--bg-card-hover); }
+
+/* The WebView exposes the native material only behind the window chrome. */
+html:has(body.mica-chrome), body.mica-chrome { background: transparent; }
+body.mica-chrome .window-header, body.mica-chrome .sidebar {
+  background-color: color-mix(in srgb, var(--bg-sidebar) 36%, transparent);
+}
+body.mica-chrome .topbar { background: transparent; }
+body.window-effects .window-header {
+  background-image: radial-gradient(ellipse 64% 100% at 22% 0%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 85%);
+}
+body.theme-light.window-effects .window-header {
+  background-image: radial-gradient(ellipse 64% 100% at 22% 0%, rgba(255,255,255,.75), transparent 85%);
+}
+@media (forced-colors: active) {
+  body.window-effects .window-header { background-image: none; }
+}
