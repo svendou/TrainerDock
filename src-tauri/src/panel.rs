@@ -680,9 +680,44 @@ mod windows {
         }
     }
 
+    enum ShortcutFocus {
+        Ready,
+        Changing,
+        Unrelated,
+    }
+
+    fn wait_for_shortcut_focus(mut inspect: impl FnMut() -> ShortcutFocus) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_millis(300);
+        loop {
+            match inspect() {
+                ShortcutFocus::Ready => return true,
+                ShortcutFocus::Changing if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn waits_for_delayed_focus_and_stops_if_the_user_switches_apps() {
+        use ShortcutFocus::*;
+        let mut delayed = [Changing, Changing, Ready].into_iter();
+        assert!(wait_for_shortcut_focus(|| delayed.next().unwrap()));
+        let mut switched = [Changing, Unrelated, Ready].into_iter();
+        assert!(!wait_for_shortcut_focus(|| switched.next().unwrap()));
+        assert!(matches!(switched.next(), Some(Ready)));
+        assert!(!wait_for_shortcut_focus(|| Changing));
+    }
+
     impl Process {
-        fn accepts_panel_input(&self, host: HWND, store: &crate::settings::Store) -> bool {
-            let foreground = unsafe { GetForegroundWindow() };
+        fn accepts_panel_input(
+            &self,
+            foreground: HWND,
+            host: HWND,
+            store: &crate::settings::Store,
+        ) -> bool {
             if foreground.is_null() {
                 return false;
             }
@@ -706,6 +741,7 @@ mod windows {
         fn send_panel_key(
             &self,
             host: HWND,
+            previous_foreground: HWND,
             store: &crate::settings::Store,
             chord: Chord,
             button: Option<&IUIAutomationElement>,
@@ -717,26 +753,56 @@ mod windows {
             {
                 return Err("原快捷键与自定义热键冲突，请先更改绑定。".into());
             }
-            // A UIA value write can focus the trainer's text box. Move off it before
-            // sending a numeric hotkey so the key cannot change the just-written value.
+            // UIA value writes can focus the trainer's number field. Windows may finish
+            // restoring the foreground after SetForegroundWindow has already returned.
             let foreground = unsafe { GetForegroundWindow() };
-            let mut foreground_pid = 0;
-            unsafe { GetWindowThreadProcessId(foreground, &mut foreground_pid) };
-            if foreground_pid == self.pid && !chord.safe_in_number_field() {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(foreground, &mut pid) };
+            if pid == self.pid && !chord.safe_in_number_field() {
                 if let Some(button) = button {
-                    if unsafe { button.SetFocus() }.is_err() {
-                        if unsafe { GetForegroundWindow() } == foreground {
-                            unsafe { SetForegroundWindow(host) };
+                    let button_focused = || {
+                        unsafe { button.CurrentHasKeyboardFocus() }
+                            .is_ok_and(|focused| focused.as_bool())
+                    };
+                    if !button_focused() {
+                        let _ = unsafe { button.SetFocus() };
+                    }
+                    if !button_focused() && unsafe { GetForegroundWindow() } == foreground {
+                        let target = if previous_foreground != foreground
+                            && unsafe { IsWindowVisible(previous_foreground) } != 0
+                            && self.accepts_panel_input(previous_foreground, host, store)
+                        {
+                            previous_foreground
+                        } else {
+                            host
+                        };
+                        unsafe { SetForegroundWindow(target) };
+                    }
+                    let ready = wait_for_shortcut_focus(|| {
+                        let current = unsafe { GetForegroundWindow() };
+                        if current.is_null() {
+                            return ShortcutFocus::Changing;
                         }
-                        if unsafe { GetForegroundWindow() } != host {
-                            return Err(
-                                "快捷键尚未发送。请切回 TrainerDock，再点一次该功能。".into()
-                            );
+                        let mut current_pid = 0;
+                        unsafe { GetWindowThreadProcessId(current, &mut current_pid) };
+                        if current_pid == self.pid {
+                            if button_focused() {
+                                ShortcutFocus::Ready
+                            } else {
+                                ShortcutFocus::Changing
+                            }
+                        } else if self.accepts_panel_input(current, host, store) {
+                            ShortcutFocus::Ready
+                        } else {
+                            ShortcutFocus::Unrelated
                         }
+                    });
+                    if !ready {
+                        return Err("快捷键未发送，请回到游戏或面板后重试。".into());
                     }
                 }
             }
-            if !self.accepts_panel_input(host, store) {
+            if !self.accepts_panel_input(unsafe { GetForegroundWindow() }, host, store) {
                 return Err("请先切回 TrainerDock，再执行这项功能。".into());
             }
             synthesize_chord(chord, false)
@@ -1256,12 +1322,13 @@ mod windows {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             let host = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
-            if !process.accepts_panel_input(host, store) {
+            let previous_foreground = unsafe { GetForegroundWindow() };
+            if !process.accepts_panel_input(previous_foreground, host, store) {
                 return Err("请切回 TrainerDock 或关联游戏，再执行这项功能。".into());
             }
             let shortcut = parse_chord(key).map(|chord| {
                 move |button: &IUIAutomationElement| {
-                    process.send_panel_key(host, store, chord, Some(button))
+                    process.send_panel_key(host, previous_foreground, store, chord, Some(button))
                 }
             });
             let result = controls::apply(hwnd, process.pid, key, label, checked, value, shortcut)?;
@@ -1394,7 +1461,7 @@ mod windows {
                 return Err("等待游戏启动并连接修改器。".into());
             }
             let host = host.hwnd().map_err(|_| "找不到 TrainerDock 主窗口。")?.0;
-            process.send_panel_key(host, store, chord, None)
+            process.send_panel_key(host, unsafe { GetForegroundWindow() }, store, chord, None)
         }
     }
 }

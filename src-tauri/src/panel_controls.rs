@@ -315,6 +315,18 @@ pub(super) fn apply(
             }
             result.value = Some(actual);
             if !row.adjustable {
+                // A provider with an Invoke pattern can apply the edit without keyboard focus.
+                let apply_button = row.button.as_ref().and_then(|button| {
+                    button
+                        .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                        .ok()
+                });
+                if let Some(apply_button) = apply_button {
+                    apply_button
+                        .Invoke()
+                        .map_err(|_| "无法确认应用结果，请查看原修改器。")?;
+                    return Ok(result);
+                }
                 activate()?;
                 return Ok(result);
             }
